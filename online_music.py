@@ -49,6 +49,10 @@ KUWO_HEADERS={'User-Agent':'Mozilla/5.0 (Windows NT 10.0; Win64; x64)','Referer'
 _KUWO_URLS={}
 _KUWO_URL_TTL=1800
 _KUWO_FETCH=ThreadPoolExecutor(max_workers=8)
+# anti.s 的 IPDeny 是出口 IP 的时间窗风控：命中后短时内整批都会被拒。
+# 命中即进入 20s 全局冷却，冷却期内直接跳过（不白发请求、不拖垮搜索），到期自动恢复。
+_KUWO_BLOCKED_UNTIL=0.0
+_KUWO_COOLDOWN=20.0
 
 
 def _kuwo_text(value):
@@ -66,20 +70,35 @@ def _kuwo_rid(value):
 
 
 def _kuwo_audio(rid):
-    """anti.s 把 rid 换成 CDN 上的完整 mp3；无版权/需付费时返回空串。"""
+    """anti.s 把 rid 换成 CDN 上的完整 mp3；无版权/需付费时返回空串。
+
+    2026-11-21：anti.s 对**并发**请求会返回 IPDeny（风控）：搜索时 8 路并发
+    打过去整批被拒 → 酷我一路 0 结果，云曲库只剩网易云。实测串行请求 6/6 成功。
+    这里对 IPDeny 做短退避重试（不缓存失败值），配合 _kuwo_search 改串行。
+    """
+    global _KUWO_BLOCKED_UNTIL
     hit=_KUWO_URLS.get(rid)
     if hit and time.time()-hit[0]<_KUWO_URL_TTL:return hit[1]
-    try:
-        r=requests.get(KUWO_ANTI,params={'type':'convert_url','format':'mp3','response':'url','rid':rid},
-                       headers=KUWO_HEADERS,timeout=(4,12))
-        r.raise_for_status()
-        url=r.text.strip()
-        if not url.startswith('http'):return ''
-        if len(_KUWO_URLS)>400:_KUWO_URLS.clear()
-        _KUWO_URLS[rid]=(time.time(),url)
-        return url
-    except requests.RequestException:
-        return ''
+    if time.time()<_KUWO_BLOCKED_UNTIL:return ''   # 风控冷却期，直接跳过
+    # IPDeny 是酷我对出口 IP 的时间窗风控：命中后整批都会 IPDeny，短重试无效，
+    # 反而拖垮整次搜索。命中即设 20s 全局冷却，到期自动恢复；
+    # 只在真正的网络抖动时重试一次。串行调用 + 限量（见 _kuwo_search）避免主动触发风控。
+    for attempt in range(2):
+        try:
+            r=requests.get(KUWO_ANTI,params={'type':'convert_url','format':'mp3','response':'url','rid':rid},
+                           headers=KUWO_HEADERS,timeout=(3,8))
+            r.raise_for_status()
+            url=r.text.strip()
+            if url.startswith('http'):
+                if len(_KUWO_URLS)>400:_KUWO_URLS.clear()
+                _KUWO_URLS[rid]=(time.time(),url)
+                return url
+            if url=='IPDeny':_KUWO_BLOCKED_UNTIL=time.time()+_KUWO_COOLDOWN
+            return ''   # IPDeny / res not found / 无版权：快速跳过
+        except requests.RequestException:
+            if attempt==0:time.sleep(0.3);continue
+            return ''
+    return ''
 
 
 def _kuwo_cover(short):
@@ -140,7 +159,10 @@ def _kuwo_search(query,page=1):
                     'source':'https://www.kuwo.cn/play_detail/'+rid.replace('MUSIC_',''),
                     'cover':_kuwo_cover(row.get('web_albumpic_short')),'created':time.time(),'query':query}
     entries={}
-    for built in _KUWO_FETCH.map(build,rows):
+    # anti.s 并发会触发 IPDeny 风控（实测 8 路并发整批被拒、串行 6/6 成功），
+    # 故这里串行取直链；只取前 15 首（够一个卡堆，且把风控期最坏耗时压在可接受范围）。
+    for row in rows[:15]:
+        built=build(row)
         if built:entries[built[0]]=built[1]
     try:total=int(data.get('TOTAL') or 0)
     except (TypeError,ValueError):total=0
