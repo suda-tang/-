@@ -151,6 +151,42 @@ def _kuwo_search(query,page=1):
             'requestedPlatform':'kuwo','fallback':False,'notice':''}
 
 
+def _netease_search_pc(query,limit=30,offset=0):
+    """网易云 Web 搜索。
+
+    2026-11-21 实测：旧的 /api/search/get/web 走生产环境系统代理会返回
+    ``{"result": "<加密hex串>"}``（result 从 dict 变成 str），旧代码
+    ``result.get('songs')`` 直接抛 ``'str' object has no attribute 'get'``，
+    云曲库因此永远报「没搜到可用的网络版本」。/api/cloudsearch/pc 同样走
+    系统代理却稳定返回明文 dict（code=200 / result.songs / songCount），
+    新字段是 ar（艺术家数组）、al（专辑，含 picUrl）。这里统一走它，
+    request 不覆盖 proxies——生产代理恰恰是它能通的前提。
+    返回 (songs, songCount)；失败抛异常交给调用方兜底。
+    """
+    r=requests.get('https://music.163.com/api/cloudsearch/pc',
+                   params={'s':query,'type':1,'limit':limit,'offset':offset},
+                   headers={'User-Agent':'Mozilla/5.0','Referer':'https://music.163.com/'},
+                   timeout=(3,10))
+    r.raise_for_status()
+    response=r.json()
+    if response.get('code')!=200:raise ValueError('备用搜索服务没有返回有效结果')
+    result=response.get('result')
+    if not isinstance(result,dict):raise ValueError('备用搜索服务返回了无法解析的结果')
+    return result.get('songs') or [],int(result.get('songCount') or 0)
+
+
+def _netease_artist_names(song):
+    """兼容 cloudsearch 的 ar 与旧接口的 artists。"""
+    rows=song.get('ar') or song.get('artists') or []
+    return ' / '.join(a.get('name','') for a in rows if isinstance(a,dict))
+
+
+def _netease_album_pic(song):
+    """兼容 cloudsearch 的 al 与旧接口的 album。"""
+    album=song.get('al') or song.get('album') or {}
+    return str(album.get('picUrl') or '') if isinstance(album,dict) else ''
+
+
 def search(query,platform='netease',provider=None,page=1):
     if platform not in ('netease','qq','kugou','kuwo','migu'):raise ValueError('不支持的音乐平台')
     query=str(query).strip()[:100]
@@ -167,11 +203,9 @@ def search(query,platform='netease',provider=None,page=1):
     except (requests.RequestException,ValueError) as error:
         if provider=='musicjx':raise
         try:
-            r=requests.get('https://music.163.com/api/search/get/web',params={'s':query,'type':1,'limit':30,'offset':(page-1)*30},headers={'User-Agent':'Mozilla/5.0','Referer':'https://music.163.com/'},timeout=(3,10));r.raise_for_status()
-            response=r.json()
-            if response.get('code')!=200:raise ValueError('备用搜索服务没有返回有效结果')
-            result=response.get('result',{});has_more=(page-1)*30+len(result.get('songs',[]))<result.get('songCount',0) if 'songCount' in result else len(result.get('songs',[]))>=30
-            data={'data':[{'songid':song['id'],'title':song['name'],'author':' / '.join(a.get('name','') for a in song.get('artists',[])),'url':'https://music.163.com/song/media/outer/url?id='+str(song['id'])+'.mp3','link':'https://music.163.com/song?id='+str(song['id']),'cover':((song.get('album') or {}).get('picUrl') or '')} for song in response.get('result',{}).get('songs',[]) if song.get('id') and song.get('name')]}
+            songs,song_count=_netease_search_pc(query,limit=30,offset=(page-1)*30)
+            has_more=(page-1)*30+len(songs)<song_count if song_count else len(songs)>=30
+            data={'data':[{'songid':song['id'],'title':song['name'],'author':_netease_artist_names(song),'url':'https://music.163.com/song/media/outer/url?id='+str(song['id'])+'.mp3','link':'https://music.163.com/song?id='+str(song['id']),'cover':_netease_album_pic(song)} for song in songs if song.get('id') and song.get('name')]}
             fallback=True;platform='netease'
         except (requests.RequestException,ValueError) as secondary:
             raise ValueError('找歌主通道连接失败，网易云备用搜索也未响应。尚未创建转谱任务，请稍后重试。') from secondary
@@ -330,18 +364,14 @@ def _netease_candidates(title, artist):
     query = re.sub(r'\s*[（(【\[].*?[）)】\]]\s*', ' ', str(title or '')).strip()
     if not query:
         return []
-    r = requests.get('https://music.163.com/api/search/get/web',
-                     params={'s': query, 'type': 1, 'limit': 10, 'offset': 0},
-                     headers=_LYRIC_HEADERS, timeout=(5, 15))
-    r.raise_for_status()
-    songs = ((r.json().get('result') or {}).get('songs') or [])
+    songs, _ = _netease_search_pc(query, limit=10, offset=0)
     wanted = str(artist or '').lower()
     scored = []
     for song in songs:
         sid = str(song.get('id') or '')
         if not sid:
             continue
-        names = ' / '.join(a.get('name', '') for a in (song.get('artists') or []))
+        names = _netease_artist_names(song)
         score = (2 if wanted and wanted in names.lower() else 0) + (1 if song.get('name') else 0)
         scored.append((score, sid, song.get('name') or ''))
     scored.sort(key=lambda item: -item[0])

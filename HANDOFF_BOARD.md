@@ -43,6 +43,19 @@
 
 占锁 / 释放都改这一节。当前为空 = 暂无人在占锁。
 
+> 2026-11-21 19:1x 云曲库「没搜到可用的网络版本」**已修复并实测通过，锁已释放**。
+> 真因（实测推翻此前判断）：当前代码用的网易 `/api/search/get/web` 走生产系统代理
+> `127.0.0.1:7897` 会把 `result` 从 dict 变成加密 hex 字符串 → `result.get('songs')`
+> 抛 `'str' object has no attribute 'get'` → 搜索整体 422 → 前端 seen=0 报「没搜到」。
+> `/api/cloudsearch/pc` 走同一代理却稳定返回明文（code=200 / songs / songCount）。
+> 修复：新增 `_netease_search_pc()`（`cloudsearch/pc`，不覆盖 proxies——代理正是它能通的前提）
+> + `_netease_artist_names/_netease_album_pic` 兼容新字段 ar/al；`search()` 兜底通道与
+> `_netease_candidates()` 歌词兜底都改用它。musicjx 主通道确实下线（返 HTML）、酷我 anti.s IPDeny，
+> 但不影响默认网易平台。备份 `.sites-runtime/online_music.py.bak-20261121-185257`。
+> 验证：py_compile PASS；进程内 search() 30 条、歌词兜底正常；重启 5173（PID 22720→20724 已核真的变了）；
+> 活端点非流式/流式均 30 song、零 warning；浏览器上下文 fetch 31 song、零 warning、零 pageerror。
+> 只动 `online_music.py`，工作区 voice_* / server.py / dist 等是别的会话的语音功能，全程未碰。
+
 > 2026-11-21 02:0x 补 A11「移到 bE 调」（本会话）；**锁已全部释放**。
 > 全量审计 128 条：OK 96 / SUSPECT 26 / DOWN 6。逐条定性后仅 A11 是真缺口：
 > `ai_workspace.py` 目标调动词表漏「移到/转到」（规则层本就有）→ 已补，A11/Bb/B 全部走 edit_score。
