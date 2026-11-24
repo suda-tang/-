@@ -50,7 +50,9 @@ class OnlineMusic(unittest.TestCase):
         def source(query,platform,provider,page=1):
             time.sleep(.25 if provider=='musicjx' else .02)
             return {'results':[{'id':provider,'title':'曲名','artist':'演唱者','platform':'netease'}]}
-        with patch.object(bridge,'search',side_effect=source):bridge.stream_search(handler,'曲名','netease')
+        # 默认只查单个真实音源；显式传两路 pages 验证「快的通道先出结果」这一流式语义。
+        with patch.object(bridge,'search',side_effect=source):
+            bridge.stream_search(handler,'曲名','netease',pages={'musicjx':1,'netease':1})
         songs=[(stamp,event) for stamp,event in events if event['type']=='song']
         self.assertEqual(songs[0][1]['item']['id'],'netease')
         self.assertLess(songs[0][0],.20)
@@ -70,10 +72,14 @@ class OnlineMusic(unittest.TestCase):
         self.assertEqual(request.call_args.kwargs['data']['page'],3)
         self.assertTrue(result['hasMore'])
     def test_public_search_uses_next_page_offset(self):
-        response=Mock();response.json.return_value={'code':200,'result':{'songs':[{'id':42,'name':'曲目'}],'songCount':80}}
+        response=Mock();response.json.return_value={'code':200,'result':{'songs':[{'id':42,'name':'曲目','ar':[]}],'songCount':80}}
         with patch.object(bridge.requests,'get',return_value=response) as request:
             result=bridge.search('曲目','netease','netease',2)
-        self.assertEqual(request.call_args.kwargs['params']['offset'],30)
+        # 兜底先打 cloudsearch（带 offset），随后可能再打一次 song/detail 补封面（无 offset），
+        # 所以不能断言 call_args（最后一次），要定位搜索那次调用。
+        search_calls=[c for c in request.call_args_list if 'cloudsearch' in c.args[0]]
+        self.assertTrue(search_calls)
+        self.assertEqual(search_calls[0].kwargs['params']['offset'],30)
         self.assertTrue(result['hasMore'])
     def test_preview_forwards_range_without_account_session(self):
         import io

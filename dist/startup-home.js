@@ -33,7 +33,7 @@
    const skeleton=document.createElement('div');skeleton.className='library-skeleton';skeleton.setAttribute('role','status');skeleton.innerHTML='<div class="skeleton-cover" aria-hidden="true"></div><span>正在读取云曲库</span>';list.append(skeleton);panel.append(heading,list);
   }
   stage.firstChild.append(panel);
-  root.dataset.homeVisible='true';root.classList.add('home-rendering');const loader=document.querySelector('#startup');if(loader){loader.hidePopover?.();loader.inert=true;}performance.mark('homepage-shell-visible');
+  root.dataset.homeVisible='true';root.classList.add('home-rendering');const loader=document.querySelector('#startup');if(loader){if(loader.matches?.(':popover-open'))loader.hidePopover();loader.inert=true;}performance.mark('homepage-shell-visible');
   requestAnimationFrame(()=>{const first=nav.querySelector('button');if(first){lens.style.width=first.offsetWidth+'px';lens.style.transform=`translateX(${first.offsetLeft-5}px)`;}});
  };
  window.prepareHomepageShell=reveal;

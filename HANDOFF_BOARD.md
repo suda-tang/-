@@ -34,6 +34,7 @@
 | Bug7 后续：补「只答应不给动作」警告 + 修测试误报 + 补 4 个测试脚本代理绕过 | ✅ 完成；真实模型审计 5/5 轮状态全对 | 本会话（2026-10-11） | 2026-10-11 |
 | **曲谱课堂浏览器测试（score-classroom）** | ✅ 修 1 个真 Bug（流式提问尾部追加 signal timed out）；顺带全项目扫出并修掉同款 SSE 卡死 3 处 | 本会话（2026-10-11 夜） | 2026-10-11 |
 | Bug8（查不到位置就吞掉同句其它动作）/ Bug9（换曲冲掉声部） | ✅ 均已修；longflow #48 由历史 16 次全 FAIL 转 PASS | 本会话（2026-10-11） | 2026-10-11 |
+| 语音陪练接入麦克风跟弹复核线索 | ✅ 已接入；JS 语法通过，待实机通话验证 | 本会话（2026-11-23） | 2026-11-23 |
 | GitHub 推送（远程落后本地大量提交） | 阻塞：138MB 经代理推不上去 | **待解决（需用户拍板）** | 2026-10-10 |
 | 建立本交接看板（多会话防互踩） | 进行中（本会话） | 2026-10-10 本会话 | 2026-10-10 |
 
@@ -42,6 +43,21 @@
 ## 文件锁
 
 占锁 / 释放都改这一节。当前为空 = 暂无人在占锁。
+
+> 2026-11-25 04:1x 修真 bug（`dist/startup-home.js`，锁已释放）：`reveal()` 第 36 行对 `#startup`
+> 裸调 `hidePopover?.()`，当该元素存在但不是 popover 时抛
+> `Failed to execute 'hidePopover'...not popovers`。堆栈定位 startup-home.js:36，曲库加载实测 2/8 偶发。
+> 修复：加 `if(loader.matches?.(':popover-open'))loader.hidePopover()` 守卫。
+> 备份 `dist/startup-home.js.bak-20261125-041000`。验证：node --check PASS；循环8次 2/8→0/8 错误消失。
+> 只动这一处，未碰别的会话半成品。
+
+> 2026-11-25 03:4x 修两个历史遗留过时测试（`tests/test_online_music.py`，锁已释放）：
+> 用 HEAD~2 旧代码验证这俩测试本来就是 FAIL（非回归）。
+> `test_public_search_uses_next_page_offset`：兜底会再调一次 song/detail 补封面，不能断言最后一次
+> get 的 offset，改为定位 cloudsearch 那次验证 offset=30；
+> `test_stream_delivers_fast_results_before_slow_channel`：默认单通道，测试改为显式传两路 pages
+> 验证「快通道先出结果」语义。备份 `tests/test_online_music.py.bak-20261125-034500`。
+> 验证：test_online_music 12/12、全量 unittest 230/230 PASS。未动产品代码、未碰别的会话半成品。
 
 > 2026-11-21 20:0x「云曲库只有网易云音乐」**已修复，锁已释放**。
 > 真因：酷我 anti.s 对**并发**请求做出口 IP 风控——`_kuwo_search` 用 8 路并发打 anti.s，
