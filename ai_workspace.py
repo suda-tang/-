@@ -1453,7 +1453,17 @@ def fast_plan(data,progress=lambda x:None):
         quality=resolve_chord(text)
         if quality:scope['quality']=quality
         value=json.dumps(scope)
-        return {'reply':'先按实际音符提取和弦候选，不能确定的地方会标出来。','actions':[{'type':'chords','value':value}]}
+        actions=[{'type':'chords','value':value}]
+        # ★★ 2026-11-25（100 问复跑 #24）：「先分析当前小节的和弦，然后切到音轨视图」以前
+        #   这个 chords 分支只发 chords、把「切音轨视图」静默吞掉（三轮稳定 FAIL），违反
+        #   fast_plan「要么整句处理、要么交模型」的铁律。这里把同句里的视图切换一并补上
+        #   （多视图时取句子里最后出现的那个，与 #59 一致）。
+        _view_pats=(('simple','简谱'),('engraved','五线谱'),('daw','音轨|daw'),('pdf','原稿|pdf'))
+        _views=[(m.start(),v) for v,pat in _view_pats for m in re.finditer(pat,text,re.I)]
+        if _views:
+            _last=max(_views,key=lambda x:x[0])[1]
+            actions.append({'type':'view','value':_last})
+        return {'reply':'先按实际音符提取和弦候选，不能确定的地方会标出来。','actions':actions}
     if re.search('什么意思|是什么含义|解释一下|举个例子|给我一个例子|有什么区别|有何区别',text):return None
     web_title=re.search(r'《([^》]+)》',text)
     if web_title and re.search('联网|网上',text) and re.search('找|搜',text):
@@ -1555,7 +1565,11 @@ def fast_plan(data,progress=lambda x:None):
     #     ② 新上线的区间能力 ——「把第5到第8小节循环播放」→ 只 seek 8 + play；
     #        「第20到24小节渐快」→ 只 seek 24。用户以为做了，实际什么都没发生。
     #   命中就让开，整句交给模型（铁律：要么完整处理，要么 return None）。
-    if requested_measure(text,context) is not None and (QUESTION_ASK_RE.search(text) or NEW_RANGE_CAPABILITY_RE.search(text) or UNSUPPORTED_EDIT_RE.search(text)):
+    # ★★ 2026-11-25（100 问复跑 #29）：「通鼓最早从哪一小节进来」带「哪」命中 QUESTION_ASK_RE，
+    #   以前被这条疑问 fallthrough 抢在 locate_request 之前甩给模型，模型便乱答「没有通鼓声部」
+    #   （三轮稳定 FAIL；确定性 ai_catalog.locate('通鼓') 实测返回第 72 小节，完全可查）。
+    #   定位请求有专门的确定性通道，必须优先于通用疑问 fallthrough。
+    if requested_measure(text,context) is not None and not locate_request(text) and (QUESTION_ASK_RE.search(text) or NEW_RANGE_CAPABILITY_RE.search(text) or UNSUPPORTED_EDIT_RE.search(text)):
         return None
     if NEGATION_RE.search(text) and NEGATION_VERB_RE.search(text):
         return None
@@ -1596,13 +1610,25 @@ def fast_plan(data,progress=lambda x:None):
         # ★★ 同一句里要切两种谱面（「切到简谱，可是我要按五线谱的音高来读」）：
         #   以前会连发 view:simple + view:engraved，两个互相打架的动作。
         #   这里直接交回模型，让它把话说清，而不是替用户挑一个。
-        _views_wanted=[v for v,pat in (('simple','简谱'),('engraved','五线谱'),('daw','音轨|daw'),('pdf','原稿|pdf')) if re.search(pat,text,re.I)]
-        if len(_views_wanted)>1:return None
+        # ★★ 2026-11-25（100 问复跑 #59）：「先切简谱，再切五线谱，最后切到音轨视图」是
+        #   **有明确顺序**的逐步切换（最终要音轨），不是二选一；以前无差别交回模型，模型
+        #   误判成「要切两种谱面，不好替你选」而拒答（三轮稳定 FAIL）。这里有顺序副词时
+        #   取句子里最后出现的视图执行；只有无顺序的真冲突才交模型。
+        _view_pats=(('simple','简谱'),('engraved','五线谱'),('daw','音轨|daw'),('pdf','原稿|pdf'))
+        _views_wanted=[v for v,pat in _view_pats if re.search(pat,text,re.I)]
+        _ordered=bool(re.search('先|再|然后|最后|接着|随后',text))
+        if len(_views_wanted)>1 and not _ordered:return None
         actions=[]
-        if '简谱' in text:actions.append({'type':'view','value':'simple'})
-        if '五线谱' in text:actions.append({'type':'view','value':'engraved'})
-        if re.search('音轨|daw',text,re.I):actions.append({'type':'view','value':'daw'})
-        if re.search('原稿|pdf',text,re.I):actions.append({'type':'view','value':'pdf'})
+        if _ordered and len(_views_wanted)>1:
+            # 「先切简谱，再切五线谱，最后切到音轨」：按各视图词在句中的位置取最后那个，
+            # 只执行最终视图，避免连发多个互相打架的 view 动作。
+            _hits=[(m.start(),v) for v,pat in _view_pats for m in re.finditer(pat,text,re.I)]
+            actions.append({'type':'view','value':max(_hits,key=lambda x:x[0])[1]})
+        else:
+            if '简谱' in text:actions.append({'type':'view','value':'simple'})
+            if '五线谱' in text:actions.append({'type':'view','value':'engraved'})
+            if re.search('音轨|daw',text,re.I):actions.append({'type':'view','value':'daw'})
+            if re.search('原稿|pdf',text,re.I):actions.append({'type':'view','value':'pdf'})
         if re.search('只听|独奏|单独播放',text) or (requested_measure(text,context) is not None and re.search('弦乐|钢琴|吉他|鼓|人声',text)):
             # ★ 声部名匹配必须覆盖**全部**声部。以前只硬编码了 弦乐/钢琴/吉他/鼓/人声，
             #   于是「只听贝司」→ target=None → 误报「没有找到你指定的声部」，而贝司明明
@@ -1624,7 +1650,16 @@ def fast_plan(data,progress=lambda x:None):
             if problem:return {'reply':problem,'actions':[]}
             actions.append({'type':'seek_measure','value':str(number)})
         # ★ 用户说了「播放」就补一个显式 play —— 与「有没有跳小节」无关。
-        if re.search('播放|试听|听一下|听起来',text) and not re.search('不要播放|别播放|不播放|暂停|停止',text) and not any(a['type']=='play' for a in actions):
+        # ★★ 2026-11-25（100 问复跑 #14）：「先暂停，然后回到第 1 小节重新播放」以前被
+        #   排除词「暂停」整句误杀 —— 句首的「先暂停」是过渡动作，句尾「重新播放」才是
+        #   最终意图，结果只发了 seek、丢了 play（三轮稳定 FAIL）。这里识别「先暂停/先停」
+        #   这类**前置过渡**：当它后面还跟着「重新/从头/再/重新播放」时，不算否定播放。
+        _play_want=bool(re.search('播放|试听|听一下|听起来',text))
+        _play_forbidden=re.search('不要播放|别播放|不播放',text)
+        # 「暂停/停止」只有在不带「先…再/然后…重新播放」这种先后结构时才算最终否定。
+        _pause_is_transition=bool(re.search(r'(?:先|首先)[^。！？；]{0,8}(?:暂停|停下|停一下)',text) and re.search('重新播放|从头播放|重新听|再播放|然后.{0,8}播放|再.{0,8}播放',text))
+        _stop_final=bool(re.search('暂停|停止',text)) and not _pause_is_transition
+        if _play_want and not _play_forbidden and not _stop_final and not any(a['type']=='play' for a in actions):
             actions.append({'type':'play','value':''})
         if not context.get('currentId'):return {'reply':'请先打开一首曲谱，再切换谱面或选择声部。','actions':[]}
         # ★ 这句原先是固定套话，与动作常常对不上：实测「从第 20 小节开始播放」动作是
