@@ -58,7 +58,7 @@ export async function loadOldCity(root,signal,onAsset){
  }
  addWatersideWillows(group,treeSites);
  group.userData.trees=treeSites.length;
- await addWaterTownDetails(group,rivers,signal);if(signal.aborted)return;group.userData.features=features.length;group.userData.houses=compounds.length;group.userData.updateView=(camera,now)=>{canalWater.update(now);neighborhood.update(camera,now);};group.userData.disposeDetail=()=>neighborhood.dispose();return group;
+ await addWaterTownDetails(group,rivers,signal);if(signal.aborted)return;group.userData.features=features.length;group.userData.houses=compounds.length;group.userData.updateView=(camera,now)=>{canalWater.update(now);neighborhood.update(camera,now);};group.userData.warmNeighborhood=(renderer,cam)=>neighborhood.warm(renderer,cam);group.userData.disposeDetail=()=>neighborhood.dispose();return group;
 }
 
 

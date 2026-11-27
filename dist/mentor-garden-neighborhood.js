@@ -4,7 +4,7 @@ import * as T from './vendor/three/three.module.js';
 // Every house uses an extracted garden building. Only its tessellation changes with distance.
 export function createGardenNeighborhood(city, blocks, rivers, signal, onAsset) {
  const group=new T.Group();group.name='original-garden-building-neighborhood';city.add(group);
- const state={catalog:[],assets:new Map(),pending:new Set(),materials:new Map(),stopped:false,last:-Infinity,fades:new Map()};
+ const state={catalog:[],assets:new Map(),pending:new Set(),materials:new Map(),stopped:false,last:-Infinity,fades:new Map(),warmPending:[]};
  const frustum=new T.Frustum(),vp=new T.Matrix4(),dummy=new T.Object3D(),eye=new T.Vector3();
  const rows=blocks.map((b,i)=>({b,i}));
  const shadowCanvas=document.createElement('canvas');shadowCanvas.width=shadowCanvas.height=64;const shadowContext=shadowCanvas.getContext('2d'),pixels=shadowContext.createImageData(64,64);
@@ -13,7 +13,7 @@ export function createGardenNeighborhood(city, blocks, rivers, signal, onAsset) 
  const lanternCanvas=document.createElement('canvas');lanternCanvas.width=128;lanternCanvas.height=64;const lc=lanternCanvas.getContext('2d'),wash=lc.createLinearGradient(0,0,0,64);wash.addColorStop(0,'#782b1e');wash.addColorStop(.45,'#bb4931');wash.addColorStop(1,'#70291d');lc.fillStyle=wash;lc.fillRect(0,0,128,64);lc.strokeStyle='#b88851';lc.lineWidth=.8;for(let x=0;x<128;x+=16){lc.beginPath();lc.moveTo(x,0);lc.lineTo(x,64);lc.stroke();}
  const lanternTexture=new T.CanvasTexture(lanternCanvas);lanternTexture.colorSpace=T.SRGBColorSpace;const lanternMaterial=new T.MeshStandardMaterial({map:lanternTexture,roughness:.85}),lanternGeometry=new T.SphereGeometry(.095,12,8),lanterns=new T.InstancedMesh(lanternGeometry,lanternMaterial,rows.length*2);lanterns.count=0;lanterns.frustumCulled=false;group.add(lanterns);
  function disposeMaterial(m){for(const v of Object.values(m))if(v?.isTexture)v.dispose();m.dispose();}
- async function load(entry,lod){
+ async function load(entry,lod,prewarm){
   const key=entry.id+':'+lod;if(state.stopped||state.pending.has(key)||state.assets.has(key))return;
   state.pending.add(key);
   try{
@@ -31,6 +31,13 @@ export function createGardenNeighborhood(city, blocks, rivers, signal, onAsset) 
     const mesh=new T.InstancedMesh(geometry,shared,Math.max(1,capacity));mesh.count=0;mesh.receiveShadow=true;mesh.castShadow=lod==='near';mesh.instanceMatrix.setUsage(T.DynamicDrawUsage);mesh.frustumCulled=false;mesh.name=entry.id+'-'+lod;group.add(mesh);meshes.push(mesh);
    });
    state.assets.set(entry.id+':'+lod,meshes);onAsset?.(group);state.last=-Infinity;
+   // near 资产带自定义 onBeforeCompile shader + castShadow 阴影变体，首次进视锥渲染会同步
+   // 编译卡主线程数秒。加载完成后立刻预编译 + 构建 uniform（若 flight 已给出 renderer），
+   // 否则入队由后续 warm() 消费。
+   if(lod==='near'){
+    state.warmPending.push(...meshes);
+    if(prewarm)warmMeshes(prewarm.renderer,prewarm.camera,meshes);
+   }
   }catch(error){if(!state.stopped)city.userData.gardenBuildingError=error.message;}finally{state.pending.delete(key);}
  }
  fetch('/assets/garden-buildings/catalog.json',{signal,cache:'no-cache'}).then(r=>{if(!r.ok)throw Error('园林建筑目录 HTTP '+r.status);return r.json();}).then(async catalog=>{
@@ -62,7 +69,7 @@ export function createGardenNeighborhood(city, blocks, rivers, signal, onAsset) 
   const counts=new Map(),nearLimit=innerWidth<700?8:16;let nearCount=0,shadowCount=0,lanternCount=0;state.fades.clear();
   const emit=(key,row,near,slots)=>{const meshes=state.assets.get(key);if(!meshes)return;const index=counts.get(key)||0;for(const mesh of meshes){mesh.setMatrixAt(index,row.matrix);mesh.geometry.attributes.instanceReveal.setX(index,near?row.blend:1-row.blend);slots.push({mesh,index,near});}counts.set(key,index+1);};
   for(const {row,distance}of visible){const entry=state.catalog[row.entryIndex];let lod='far';
-   if(distance<(row.fadeTo===1?67:50)&&eye.y<32&&nearCount<nearLimit){if(state.assets.has(entry.id+':near')){lod='near';nearCount++;}else if(state.pending.size<1)void load(entry,'near');}
+   if(distance<(row.fadeTo===1?67:50)&&eye.y<32&&nearCount<nearLimit){if(state.assets.has(entry.id+':near')){lod='near';nearCount++;}else if(state.pending.size<1)void load(entry,'near',state.warmCtx);}
    row.blend??=0;const target=lod==='near'?1:0;if(row.fadeTo!==target){row.fadeFrom=row.blend;row.fadeTo=target;row.fadeStart=now;}
    const slots=[];if(row.blend<1||target===0)emit(entry.id+':far',row,false,slots);if(row.blend>0||target===1)emit(entry.id+':near',row,true,slots);if(row.blend!==target)state.fades.set(row,slots);
    if(state.assets.has(entry.id+':far')){const [x,z]=row.b,[w,h,d]=entry.bounds;dummy.position.set(x,.006,z);dummy.rotation.set(0,row.angle,0);dummy.scale.set(w*row.scale*1.16,1,d*row.scale*1.16);dummy.updateMatrix();shadows.setMatrixAt(shadowCount++,dummy.matrix);
@@ -73,6 +80,38 @@ export function createGardenNeighborhood(city, blocks, rivers, signal, onAsset) 
   for(const [key,meshes]of state.assets){const count=counts.get(key)||0;for(const mesh of meshes){mesh.count=count;mesh.instanceMatrix.needsUpdate=true;mesh.geometry.attributes.instanceReveal.needsUpdate=true;}}
   city.userData.gardenNeighborhood={buildings:rows.length,visible:visible.length,near:nearCount,loaded:state.assets.size,blending:state.fades.size};
  }
- function dispose(){if(state.stopped)return;state.stopped=true;group.removeFromParent();const geometries=new Set();for(const meshes of state.assets.values())for(const m of meshes)geometries.add(m.geometry);geometries.forEach(g=>g.dispose());state.materials.forEach(disposeMaterial);shadowGeometry.dispose();shadowMaterial.dispose();shadowTexture.dispose();lanternGeometry.dispose();lanternMaterial.dispose();lanternTexture.dispose();state.assets.clear();state.materials.clear();group.clear();}
- signal.addEventListener('abort',dispose,{once:true});return {update,dispose};
+ // 用 renderer 对 near 资产预编译 program + 构建 uniform 缓存，
+  // 把首次渲染时的同步 GL 工作提前到飞行高空阶段。compileAsync 第三参数传目标场景以获得灯光上下文。
+  function warmMeshes(renderer,camera,meshes){
+   if(!renderer||!meshes?.length)return;
+   const target=group.parent||city;
+   for(const mesh of meshes){
+    if(!mesh.parent)continue;
+    try{
+     Promise.resolve(renderer.compileAsync?.(mesh,camera,target)).then(()=>{
+      if(!renderer.properties)return;
+      for(const m of ([mesh.material].flat().filter(Boolean))){try{const prog=renderer.properties.get(m)?.currentProgram;if(prog){prog.getUniforms?.();prog.getAttributes?.();}}catch(e){}}
+     }).catch(()=>{});
+    }catch(e){}
+   }
+  }
+  // 飞行高空阶段调用：预取所有目录条目的 near 资产并预编译，避免等相机降到大门上空时
+  // 才异步加载 → 首帧同步编译卡 ~4.8s。返回本次新触发预取的资产数。
+  function warm(renderer,camera){
+   if(!renderer||state.stopped)return 0;
+   state.warmCtx={renderer,camera};
+   if(!state.catalog.length)return 0;
+   let started=0;
+   for(const entry of state.catalog){
+    if(!entry?.id)continue;
+    const key=entry.id+':near';
+    if(state.assets.has(key)||state.pending.has(key))continue;
+    void load(entry,'near',{renderer,camera});started++;
+   }
+   // 消费已加载完成、尚未预热的队列（用当前 renderer 补预热）
+   if(state.warmPending.length){const batch=state.warmPending.splice(0);warmMeshes(renderer,camera,batch);}
+   return started;
+  }
+  function dispose(){if(state.stopped)return;state.stopped=true;group.removeFromParent();const geometries=new Set();for(const meshes of state.assets.values())for(const m of meshes)geometries.add(m.geometry);geometries.forEach(g=>g.dispose());state.materials.forEach(disposeMaterial);shadowGeometry.dispose();shadowMaterial.dispose();shadowTexture.dispose();lanternGeometry.dispose();lanternMaterial.dispose();lanternTexture.dispose();state.assets.clear();state.materials.clear();group.clear();}
+ signal.addEventListener('abort',dispose,{once:true});return {update,warm,dispose};
 }
