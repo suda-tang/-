@@ -451,6 +451,12 @@ staff.hidden=item.status!=='running';}
           };
           button._entranceIndex=scoreIndex;
           button.onpointerenter=()=>{if(item.ready&&!lowMemory)void prefetchScore(item.id);};coverObserver.observe(button);void hydrateCover(item,button);
+          // Unready cards belong in the folded "pending" stack from the very start.
+          // Previously they streamed into the flat list like ready cards, then the final
+          // regroup() yanked them into the fold at once — a layout reflow the user saw
+          // as "cards all appeared, then flashed". Seeding pendingItems here means
+          // regroup() only has to add stack-peek markers, so ready cards never move.
+          if(!item.ready){pendingItems.append(button);continue;}
           pendingBatch.push(button);if(pendingBatch.length>=(!firstAppended?4:STREAM_BATCH)){await publishCards(pendingBatch.splice(0));firstAppended=true;}
         }
         window.reportStartupActivity?.({id:'catalog',label:'云曲库列表已准备',state:'complete',detail:pageItems.length+' 首'});
