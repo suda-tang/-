@@ -27,12 +27,33 @@ async function retryModel(system,user){
  }
 }
 
+// generation 库 generatePBLSceneContent 遇到缺 pblConfig 的 pbl 会直接 return null
+// （scene-generator.js:776），pipeline 随后抛"小组音乐项目生成失败"。
+// 库自身 outline-generator 在缺 pblConfig 时会把 pbl 降级成 slide（outline-generator.js:149），
+// 但模型产出残缺 pbl / 本文件兜底注入这两条路径都绕过了它。这里对所有 pbl 环节统一补最小
+// 合法 pblConfig（结构对齐已成功的历史课程），覆盖"首次生成"与"带残缺 outlines 重试"两条路径。
+function ensurePblConfig(o){
+ if(o?.type!=='pbl'||o.pblConfig)return o;
+ o.pblConfig={
+  projectTopic:`${o.title||input.title}`,
+  projectDescription:`围绕《${input.title}》和目标“${input.goal}”，由小组协作完成一个可公开展示的音乐任务；${context.school?'面向所选学段全班，不要求钢琴演奏能力。':''}使用课堂播放器真实播放作品并对照原谱，用音乐证据说明结论。`,
+  targetSkills:['聆听与辨识音乐要素','小组协作与信息整合','用音乐证据表达判断'],
+  issueCount:3
+ };
+ return o;
+}
 try{
  emit({type:'progress',progress:3,message:'正在读取作品，安排课堂环节'});
  const result=input.outlines?.length?{success:true,data:{outlines:input.outlines}}:await generateSceneOutlinesFromRequirements({requirement,interactiveMode:context.features.includes('interactive'),taskEngineMode:context.features.includes('pbl')},evidence,undefined,ai);
  if(!result.success||!result.data?.outlines?.length)throw Error(result.error||'未生成有效课程大纲');
  let outlines=result.data.outlines.slice(0,16).filter(o=>o.type==='slide'||context.features.includes(o.type)).map((o,i)=>({...o,order:i}));
- for(const type of context.features.filter(t=>t!=='slides'))if(!outlines.some(o=>o.type===type))outlines.push({id:'host-'+type,type,order:outlines.length,title:({quiz:'课堂反馈',interactive:'聆听与比较',pbl:'小组音乐项目'})[type],description:`围绕《${input.title}》和目标“${input.goal}”设计${type}活动。${context.school?'面向所选学段全班，不要求钢琴演奏能力。':''}`,keyPoints:[input.goal],...(type==='quiz'?{quizConfig:{questionCount:3,difficulty:'medium',questionTypes:['single','multiple','text']}}:{})});
+ for(const type of context.features.filter(t=>t!=='slides'))if(!outlines.some(o=>o.type===type)){
+  const hostTitle=({quiz:'课堂反馈',interactive:'聆听与比较',pbl:'小组音乐项目'})[type];
+  const hostOutline={id:'host-'+type,type,order:outlines.length,title:hostTitle,description:`围绕《${input.title}》和目标“${input.goal}”设计${type}活动。${context.school?'面向所选学段全班，不要求钢琴演奏能力。':''}`,keyPoints:[input.goal]};
+  if(type==='quiz')hostOutline.quizConfig={questionCount:3,difficulty:'medium',questionTypes:['single','multiple','text']};
+  outlines.push(hostOutline);
+ }
+ outlines=outlines.map(ensurePblConfig);
  outlines=ensureIllustratedOutlines(outlines);
  if(!outlines.length)throw Error('课程未包含可用的环节');
  for(const o of outlines){o.description=repairTimingClaims(o.description,checkNotes);o.keyPoints=(o.keyPoints||[]).map(t=>repairTimingClaims(t,checkNotes))}
@@ -40,7 +61,7 @@ try{
  if(issues.length){
   emit({type:'progress',progress:8,message:'正在对照原谱校正讲解时值'});
   const fixed=parseJsonResponse(await ai('只输出JSON对象 {"outlines": [...]}。保留原环节id、type和顺序，纠正时值错误。',JSON.stringify(outlines)+'\n错误：'+issues.join('\n')+'\n逐音事实：'+scoreFacts(checkNotes)));
-  if(!Array.isArray(fixed?.outlines)||fixed.outlines.length!==outlines.length)throw Error('大纲校对未返回有效结果');outlines=fixed.outlines;
+  if(!Array.isArray(fixed?.outlines)||fixed.outlines.length!==outlines.length)throw Error('大纲校对未返回有效结果');outlines=fixed.outlines.map(ensurePblConfig);
   if(timingErrors(outlines.filter(o=>o.type==='slide').map(o=>[o.description,...(o.keyPoints||[])].join('\n')).join('\n'),checkNotes).length)throw Error('《'+input.title+'》大纲校对未通过：'+timingErrors(outlines.map(o=>[o.description,...(o.keyPoints||[])].join('\n')).join('\n'),checkNotes).join('；'));
  }
  let teachingDesign={};
