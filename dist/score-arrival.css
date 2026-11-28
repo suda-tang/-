@@ -34,6 +34,11 @@ html.booting .record-flight,
 html.booting .record-disc-stage,
 html.booting .score-library,
 html.booting .library-browser{opacity:0!important;pointer-events:none!important}
+/* F5 快照秒显时曲库面板在 booting 期被压到 opacity:0，boot-ready 解除 !important
+   后若瞬间跳到 1，恰好撞上启动遮罩淡出——用户看到"卡片闪一下重新出现"。
+   解除后让它随遮罩一起淡入；打开曲谱的 covering 场景保持原来的瞬时隐藏。 */
+html:not(.booting) .score-library{transition:opacity .35s ease}
+body.score-loader-covering .score-library{transition:none}
 body.score-loader-covering .score-loading-overlay{
  background:linear-gradient(135deg,rgba(245,238,242,.32),rgba(244,247,249,.22))!important;
  backdrop-filter:blur(26px) saturate(1.45);-webkit-backdrop-filter:blur(26px) saturate(1.45);
