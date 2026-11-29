@@ -372,9 +372,7 @@ staff.hidden=item.status!=='running';}
     try{await transfer;}catch{/* 位移动画失败不该拖垮整个刷新 */ }
     const previousScroll=browser.open?browser.scrollTop:list.scrollLeft;if(pollTimer)clearTimeout(pollTimer);
     const leaving=[...list.querySelectorAll('.library-score')].filter(card=>{const box=card.getBoundingClientRect();return box.width>0&&box.bottom>0&&box.top<innerHeight&&box.right>0&&box.left<innerWidth;}).slice(0,24);
-    // 2026-11-30 点刷新(force)走增量复用：旧卡不飞出。飞出动画 fill:'forwards' 会让旧卡停在 opacity:0，
-    // 增量路径不再 replaceChildren 清掉它们，会永久透明；同时避免整块飞出=整块消失的闪烁。
-    if(!local&&!force&&motionAllowed())await Promise.all(leaving.map((card,index)=>{card._deal?.cancel();card.style.opacity='';return card.animate([{opacity:1,translate:'0px 0px',rotate:'0deg',scale:'1'},{opacity:0,translate:`${-innerWidth-card.getBoundingClientRect().right}px -35px`,rotate:'18deg',scale:'.25'}],{duration:360,delay:Math.min(index*28,350),easing:'cubic-bezier(.55,.05,.9,.4)',fill:'forwards'}).finished.catch(()=>{});}));
+    if(!local&&motionAllowed())await Promise.all(leaving.map((card,index)=>{card._deal?.cancel();card.style.opacity='';return card.animate([{opacity:1,translate:'0px 0px',rotate:'0deg',scale:'1'},{opacity:0,translate:`${-innerWidth-card.getBoundingClientRect().right}px -35px`,rotate:'18deg',scale:'.25'}],{duration:360,delay:Math.min(index*28,350),easing:'cubic-bezier(.55,.05,.9,.4)',fill:'forwards'}).finished.catch(()=>{});}));
     const controller=new AbortController(),requestTimeout=setTimeout(()=>controller.abort(),45000);let backgroundPending=false;
     try{
       window.reportStartupActivity?.({id:'catalog',label:'读取云曲库列表'});
@@ -469,11 +467,10 @@ staff.hidden=item.status!=='running';}
         backgroundPending=true;
         (async()=>{try{const fresh=await fetchFresh();if(!sameCatalog(fresh))await paint(fresh,true);}catch{window.reportStartupActivity?.({id:'catalog',label:'云曲库列表已准备（离线缓存）',state:'complete',detail:'缓存 '+window.cloudLibrarySnapshot.scores.length+' 首'});}finally{backgroundPending=false;clearTimeout(requestTimeout);}})();
       }else{
-        // 2026-11-30 点刷新(force)：改增量 paint，保留现有卡片，只 updateCard/hydrateCover 差异，
-        // 不再 list.replaceChildren() 全量清空后从 4 张流式重铺（整块消失又出现的真因）。
-        // 拉取期间旧卡片依旧全程可见；与缓存优先分支的 paint(fresh,true) 同一条成熟路径。
+        // 直接拉最新再重绘即可：paint 在拉取**之后**才清空列表，拉取期间旧卡片一直可见，
+        // 不需要先绘一遍旧快照（那只会让每次强制刷新多画一遍全库、把请求推后好几秒）。
         const data=await fetchFresh();
-        await paint(data,true);
+        await paint(data);
       }
     }catch{window.reportStartupActivity?.({id:'catalog',label:'云曲库连接未完成',state:'failed',detail:controller.signal.aborted?'请求超过 45 秒':'服务器未返回可用列表'});list.textContent='琴谱库暂不可用，点击刷新重试。';}
     finally{if(local){if(browser.open)browser.scrollTop=previousScroll;else list.scrollLeft=previousScroll;}if(!backgroundPending)clearTimeout(requestTimeout);reloading=false;refresh.disabled=false;list.setAttribute('aria-busy','false');}    }catch(error){reloading=false;refresh.disabled=false;list.setAttribute('aria-busy','false');console.warn('曲库刷新未完成',error);}
