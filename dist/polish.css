@@ -5,8 +5,14 @@ html{scrollbar-gutter:stable}
 .boot-mark:after{content:'';position:absolute;inset:0;border:1px solid #af40352b;border-top-color:#a3362c;border-radius:50%;animation:boot-orbit 1.5s linear infinite}
 .booting body>.top,.booting body>.workspace,.booting body>.workspace-nav{visibility:hidden}
 .boot-ready #startup{opacity:0;pointer-events:none}
-.boot-ready .workspace{animation:workspace-reveal .45s ease both}
+.boot-ready .workspace{animation:workspace-reveal-stable .45s ease both}
 @keyframes boot-orbit{to{transform:rotate(360deg)}}
+/* F5 快照秒显时卡片可能已渲染进 .workspace，若此时 boot-ready 触发的揭幕动画把整个
+   workspace 从 opacity:0 淡入，用户会看到"卡片区整块消失又出现"（竞态，多数 F5 不触发但偶现）。
+   .score-library 是 .workspace 后代，子元素的 transition 挡不住祖先透明。
+   这里改用只做位移、不改 opacity 的专用 keyframes：保留揭幕动感，整区不再闪。
+   不动 workspace-reveal 本身——glass.css 里 .studio[data-training] 仍在用它。 */
+@keyframes workspace-reveal-stable{from{transform:translateY(6px)}to{transform:none}}
 @keyframes workspace-reveal{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
 .studio button,.studio summary{transition:background-color .2s ease,color .2s ease,border-color .2s ease,box-shadow .2s ease}
 .studio button:focus:not(:focus-visible){outline:none}
