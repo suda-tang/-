@@ -398,13 +398,33 @@ staff.hidden=item.status!=='running';}
         const uniqueItems=[...byTitle.values()].filter(item=>showTestImports||!(/^(?:noauth|probe|test(?:_|-|$)|upload-test)/i.test(String(item.title||''))||item.metadata?.test===true));let visibleItems=[...orderCards(uniqueItems.filter(item=>item.ready),shuffleNext),...uniqueItems.filter(item=>!item.ready)];shuffleNext=false;try{if(visibleItems[0])localStorage.setItem('cloudLibraryLeading',visibleItems[0].id);}catch{}if(lowMemory){visibleItems=visibleItems.filter(item=>mobileMatches!==null?mobileMatches.has(item.id):!mobileQuery||String(item.title||'').toLowerCase().includes(mobileQuery));}
         const pageItems=lowMemory?visibleItems.slice(0,mobileLimit):visibleItems;
         window.reportStartupActivity?.({id:'catalog',label:'准备云曲库封面卡片',detail:'本次显示 '+pageItems.length+' 首'});
+        // 2026-11-30 F5 揭幕时序闸门：缓存快照让卡片先于 workspace.js 就绪，boot-ready 的
+        // workspace-reveal 会在内容已完整显示后才触发、把整区压透明造成"闪一下"。
+        // 动画定义（关键帧/时长/缓动/fill）一字未改：卡片入场先 pause 在首帧(opacity 0)，
+        // 等揭幕 opacity 动画结束后再 play，保留全部动画、只推迟触发时机。
+        const waitRevealDone=()=>new Promise(resolve=>{
+          const root=document.documentElement,t0=performance.now();let sawReveal=false;
+          const tick=()=>{
+            const ws=document.querySelector('.workspace');
+            let reveal=null;try{reveal=(ws?.getAnimations?.()||[]).find(a=>a.animationName==='workspace-reveal');}catch{}
+            if(reveal){sawReveal=true;Promise.resolve(reveal.finished).then(resolve,resolve);return;}
+            if(sawReveal||root.classList.contains('boot-ready')||performance.now()-t0>16000){resolve();return;}
+            requestAnimationFrame(tick);
+          };
+          tick();
+        });
+        const entranceGate=initialEntrance&&motionAllowed()?waitRevealDone():null;
         const pendingBatch=[];let firstAppended=false;const nextPaint=()=>new Promise(r=>requestAnimationFrame(()=>r()));
         const publishCards=async cards=>{
           if(!cards.length)return;list.append(...cards);
           // The resting 3D pose must be resolved before the first visible frame,
           // including the fast initial batch, not after its entrance has ended.
           if(!browser.open)applyLibraryPerspective(list,true);
-          if(initialEntrance&&motionAllowed())for(const card of cards)card._deal=card.animate([{opacity:0,translate:'-40px 8px',rotate:'y -12deg'},{opacity:1,translate:'0px 0px',rotate:'y 0deg'}],{duration:480,delay:Math.min(card._entranceIndex*35,140),easing:'cubic-bezier(.22,.75,.24,1)',fill:'backwards'});
+          if(initialEntrance&&motionAllowed())for(const card of cards){
+            card._deal=card.animate([{opacity:0,translate:'-40px 8px',rotate:'y -12deg'},{opacity:1,translate:'0px 0px',rotate:'y 0deg'}],{duration:480,delay:Math.min(card._entranceIndex*35,140),easing:'cubic-bezier(.22,.75,.24,1)',fill:'backwards'});
+            if(entranceGate){card._deal.pause();entranceGate.then(()=>{if(card.isConnected&&card._deal){card._deal.play();}});}
+          }
+
           await nextPaint();
         };
         const wanted=new Set(pageItems.map(item=>item.id));
