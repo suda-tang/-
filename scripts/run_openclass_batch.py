@@ -52,7 +52,11 @@ UPSTREAM_MARKS = ('尚未登录', '模型连接未完成', 'no close frame', '�
 
 def log(msg):
     line = '[%s] %s' % (time.strftime('%Y-%m-%d %H:%M:%S'), msg)
-    print(line, flush=True)
+    # 2026-12-01 Windows GBK 控制台不能输出 ✓/→ 等符号，安全降级；日志文件仍是 UTF-8 原文
+    try:
+        print(line, flush=True)
+    except UnicodeEncodeError:
+        print(line.encode('gbk', errors='replace').decode('gbk'), flush=True)
     try:
         with LOG.open('a', encoding='utf-8') as f:
             f.write(line + '\n')
@@ -253,8 +257,10 @@ def process_one(rec, items, state):
             wait_for_server_idle()
         cid, err = create_with_retry(rec)
         if not cid:
+            # 2026-12-01 HTTP 400/422=参数或档案永久错误，标记后不参与 --retry-failed
+            permanent = bool(err and ('HTTP 400' in str(err) or 'HTTP 422' in str(err)))
             items[sid] = {'status': 'failed', 'title': title,
-                          'error': err, 'at': time.time()}
+                          'error': err, 'at': time.time(), 'permanent': permanent}
             save_state(state)
             log('  提交失败：%s' % str(err)[:140])
             return False
@@ -318,7 +324,7 @@ def main():
         if failed:
             print('\n最近 5 个失败：')
             for k in failed[-5:]:
-                print('  %s → %s' % (items[k].get('title', '')[:28], items[k].get('error', '')[:90]))
+                log('  %s -> %s' % (items[k].get('title', '')[:28], items[k].get('error', '')[:90]))
         return 0
 
     acquire_lock()
@@ -332,8 +338,10 @@ def main():
         entry = items.get(sid, {})
         if entry.get('status') == 'done':
             continue
-        if entry.get('status') == 'failed' and not args.retry_failed:
-            continue
+        if entry.get('status') == 'failed':
+            # 永久错误（HTTP 400/422）即使 --retry-failed 也跳过
+            if entry.get('permanent') or not args.retry_failed:
+                continue
         if args.max and generated >= args.max:
             log('达到本次 --max %d，停止' % args.max)
             break
