@@ -30,7 +30,7 @@ import urllib.request
 
 from build_classroom_goals import (
     as_int, evidence_lines, tags_for, title_of, pick, GUARD, THEMES,
-    ROLES, PRODUCTS, STAGES, DURATIONS, OPENERS, FALLBACK_TAGS,
+    ROLES, PRODUCTS, STAGES, DURATIONS, OPENERS, FALLBACK_TAGS, stage_for_score,
 )
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -81,7 +81,7 @@ def build_openclass_goal(score_id, p, fallback_title, salt=0):
     theme = choose_theme(p, title, seed)
     role = pick(ROLES, seed + '|role')
     product = pick(PRODUCTS, seed + '|product')
-    stage_key, level, stage_word = pick(STAGES, seed + '|stage')
+    stage_key, level, stage_word = stage_for_score(p, seed)
     duration = pick(DURATIONS, seed + '|duration')
     opener = pick(OPENERS, seed + '|opener')
 
@@ -101,7 +101,9 @@ def build_openclass_goal(score_id, p, fallback_title, salt=0):
         '评价重点：%s。请在每个环节都写明：可观测的学习目标与成功标准、嵌入式形成性评价、'
         '板书设计、逐字讲稿；板书、课件与讲稿三者须一致。'
         '%s'
-        '请据此安排完整聆听、小组协作、公开展示与反思；凡是引用本曲信息，都要点明具体小节号或数字。'
+        '请据此安排完整聆听、小组协作、公开展示与反思；'
+        '2026-12-01：上述谱面数字仅供备课核验，严禁把小节号、音符数、速度、MIDI音域等技术数字写进教师逐字稿；'
+        '公开课逐字稿对学生只讲听到的音乐、情感与音乐意义，用学生听得懂的话；小节号只允许写在 evidence 等教师备注里。'
         '本节须达到可对外观摩的公开课水准。'
         % (title, duration, stage_word, level, role,
            opener, driving,

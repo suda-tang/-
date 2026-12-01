@@ -102,9 +102,18 @@ try{
   emit({type:'progress',progress:96,message:'正在编写'+context.stage+'音乐教案与课堂评价'});
   const lpSchema=context.openClass
    ? '只输出JSON对象：{"lessonType":"课型","learnerAnalysis":"学情，不能假称了解实际班级","drivingQuestion":"真实情境驱动问题（面向真实听众或真实任务，而非泛泛而谈）","deliverable":"可公开展示的产出物（如班级音乐展板、录制片段、现场表演方案）","objectives":["2至3条可观测目标，每条写明成功标准"],"keyPoints":["教学重点"],"difficulties":["难点与帮助方法"],"preparation":["所需材料"],"assessment":["具体评价证据"],"differentiation":["对不同基础学生的支持"],"teachingSteps":[{"title":"对应环节","teacherPrompt":"教师提问原话","studentActivity":"学生的音乐行为","anticipatedResponse":"可能的反应，不是实际反馈","followUp":"追问或帮助","evidence":"如何看见学习","boardDesign":"板书设计（关键词与结构）","script":"逐字讲稿/过渡语，须可直接用于公开课试讲","collaboration":"小组协作探究任务","assessment":"本环节嵌入式形成性评价"}]}。每项具体可用，不写宣传语。'
-   : '只输出JSON对象：{"lessonType":"课型","learnerAnalysis":"学情，不能假称了解实际班级","objectives":["2至3条可观察目标"],"keyPoints":["教学重点"],"difficulties":["难点与帮助方法"],"preparation":["所需材料"],"assessment":["具体评价证据"],"differentiation":["对不同基础学生的支持"],"teachingSteps":[{"title":"对应环节","teacherPrompt":"教师提问原话","studentActivity":"学生的音乐行为","anticipatedResponse":"可能的反应，不是实际反馈","followUp":"追问或帮助","evidence":"如何看见学习"}]}。每项具体可用，不写宣传语。';
+   : '只输出JSON对象：{"lessonType":"课型","learnerAnalysis":"学情，不能假称了解实际班级","objectives":["2至3条可观察目标"],"keyPoints":["教学重点"],"difficulties":["难点与帮助方法"],"preparation":["所需材料"],"assessment":["具体评价证据"],"differentiation":["对不同基础学生的支持"],"teachingSteps":[{"title":"对应环节","teacherPrompt":"教师提问原话","studentActivity":"学生的音乐行为","anticipatedResponse":"可能的反应，不是实际反馈","followUp":"追问或帮助","evidence":"如何看见学习","script":"逐字讲稿/过渡语，须可直接用于课堂试讲，用学生听得懂的话"}]}。每项具体可用，不写宣传语。';
   teachingDesign=parseJsonResponse(await ai(lpSchema,'按本班学段、作品、课时和以下课程环节编写完整中国学校音乐教案'+(context.openClass?'（公开课提质版）':'')+'：'+JSON.stringify(outlines)));
   if(!teachingDesign||!Array.isArray(teachingDesign.objectives)||!Array.isArray(teachingDesign.teachingSteps))throw Error('教案结构未生成完整，已保留课程设置，可以重试');
+  // 2026-12-01 逐字稿硬补全：每个环节必须有非空 script，缺失时由教师提问/追问拼最小兜底，
+  // 保证下游拿到的教案逐字稿完整（此前普通课 schema 无 script 字段致约半数缺失）。
+  for(const step of teachingDesign.teachingSteps){
+    if(!step||typeof step!=='object')continue;
+    if(typeof step.script!=='string'||!step.script.trim()){
+      const parts=[step.teacherPrompt,step.followUp,step.anticipatedResponse].filter(x=>typeof x==='string'&&x.trim());
+      step.script=parts.join(' ').trim()||('【本环节逐字稿待补：'+(step.title||'课堂环节')+'】');
+    }
+  }
  }
 
  Object.assign(lessonPlan,teachingDesign);emit({type:'plan',lessonPlan,progress:99,message:'教案已保存'});

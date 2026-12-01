@@ -439,6 +439,42 @@ STAGES = [
     ('senior', '高中一年级', '高中'),
     ('senior', '高中二年级', '高中'),
 ]
+
+# 2026-12-01 按曲目客观难度推荐学段（老师要求：从曲子推学段，不是把长曲改短）。
+# 难度分数只用谱面客观属性：小节数/音符数/声部数/音域跨度/调号与速度变化。
+def stage_for_score(p, seed):
+    n = as_int(p.get('measureCount'))
+    notes = as_int(p.get('noteCount'))
+    parts = len(p.get('parts') or [])
+    span = 0
+    rng = p.get('range') or {}
+    if isinstance(rng, dict):
+        try:
+            span = as_int(rng.get('max')) - as_int(rng.get('min'))
+        except Exception:
+            span = 0
+    elif isinstance(rng, (list, tuple)) and len(rng) >= 2:
+        try:
+            span = as_int(rng[1]) - as_int(rng[0])
+        except Exception:
+            span = 0
+    changes = len(p.get('keys') or []) + len(p.get('tempoChanges') or [])
+    # 分档阈值：短小简单→小学，长大复杂→高中
+    score = 0
+    score += 0 if n <= 40 else 1 if n <= 80 else 2 if n <= 160 else 3 if n <= 320 else 4
+    score += 0 if notes <= 600 else 1 if notes <= 1500 else 2 if notes <= 4000 else 3 if notes <= 9000 else 4
+    score += 0 if parts <= 2 else 1 if parts <= 4 else 2
+    score += 0 if span <= 36 else 1 if span <= 60 else 2
+    score += 0 if changes <= 2 else 1
+    # 总分 0~13 平分为三档，内部用 seed 确定性选两个年级之一
+    if score <= 3:
+        band = [STAGES[0], STAGES[1]]
+    elif score <= 8:
+        band = [STAGES[2], STAGES[3]]
+    else:
+        band = [STAGES[4], STAGES[5]]
+    return pick(band, seed + '|stage')
+
 DURATIONS = [20, 35, 40, 45, 90]
 FEATURE_SETS = [
     ['slides', 'quiz'], ['slides', 'interactive'], ['slides', 'pbl'],
@@ -485,7 +521,7 @@ def build_goal(score_id, p, fallback_title, salt=0):
 
     role = pick(ROLES, seed + '|role')
     product = pick(PRODUCTS, seed + '|product')
-    stage_key, level, stage_word = pick(STAGES, seed + '|stage')
+    stage_key, level, stage_word = stage_for_score(p, seed)
     duration = pick(DURATIONS, seed + '|duration')
     opener = pick(OPENERS, seed + '|opener')
 
@@ -499,7 +535,8 @@ def build_goal(score_id, p, fallback_title, salt=0):
         '课堂产出是%s。评价重点：%s。'
         '%s'
         '请据此安排完整聆听、片段对比与讨论，并加入能控制本曲真实播放的互动活动；'
-        '凡是引用本曲信息，都要点明具体小节号或数字。'
+        '2026-12-01：上述谱面数字仅供你备课核验，严禁把小节号、音符数、速度、MIDI音域等技术数字写进教师逐字稿；'
+        '逐字稿对学生只讲听到的音乐、情感与音乐意义，用学生听得懂的话；小节号只允许写在 evidence 等教师备注里。'
         % (title, duration, stage_word, level, role,
            opener, theme['q'], facts_text, theme['chain'], product,
            theme['assess'], GUARD)
