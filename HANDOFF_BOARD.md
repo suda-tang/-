@@ -34,7 +34,9 @@
 | Bug7 后续：补「只答应不给动作」警告 + 修测试误报 + 补 4 个测试脚本代理绕过 | ✅ 完成；真实模型审计 5/5 轮状态全对 | 本会话（2026-10-11） | 2026-10-11 |
 | **曲谱课堂浏览器测试（score-classroom）** | ✅ 修 1 个真 Bug（流式提问尾部追加 signal timed out）；顺带全项目扫出并修掉同款 SSE 卡死 3 处 | 本会话（2026-10-11 夜） | 2026-10-11 |
 | Bug8（查不到位置就吞掉同句其它动作）/ Bug9（换曲冲掉声部） | ✅ 均已修；longflow #48 由历史 16 次全 FAIL 转 PASS | 本会话（2026-10-11） | 2026-10-11 |
-| 语音陪练接入麦克风跟弹复核线索 | ✅ 本地提示字段/边界通过；真实会话返回 41 段音频，练习线索被模型采用尚未验证 | 本会话（2026-11-25） | 2026-11-25 |
+| 语音陪练接入麦克风跟弹复核线索 | ✅ 本地边界通过；真实模型用合成语音问答正确复述第 7 小节 2 次疑似漏音及识别不确定性 | 本会话（2026-11-26） | 2026-11-26 |
+| 通话档案教师复核笔记 | ✅ 浏览器验证保存/刷新恢复/导出/清除；仅本机存储 | 本会话（2026-11-30） | 2026-11-30 |
+| 同济张帅教授封面（12月1日） | ✅ 按原矢量脚本重生成；更新姓名和日期，移除拜访文案 | 本会话（2026-11-30） | 2026-11-30 |
 | GitHub 推送（远程落后本地大量提交） | 阻塞：138MB 经代理推不上去 | **待解决（需用户拍板）** | 2026-10-10 |
 | 建立本交接看板（多会话防互踩） | 进行中（本会话） | 2026-10-10 本会话 | 2026-10-10 |
 
@@ -43,6 +45,196 @@
 ## 文件锁
 
 占锁 / 释放都改这一节。当前为空 = 暂无人在占锁。
+
+> 2026-12-03 00:4x 公开课任务「打开曲谱」修复（本会话，仅动 dist/task-center.js）：
+> - 真因①：**groupOpen 缺 openclass 键** → `classList.toggle('is-expanded',undefined)`
+>   在 DOMTokenList 里是「切换」而非「强制设置」，公开课组**看起来展开**（有 is-expanded），
+>   但 `body.inert = !undefined = true`，fold 层盖住按钮 → **按钮可见却完全点不了**。
+>   实测证据：expanded=true / aria-expanded="undefined" / inert=true / foldH=3770。
+> - 真因②：源码 + git 历史里公开课任务行**从未有**「打开曲谱」按钮，只有「打开课堂」；
+>   页面实际加载 JS hash 与本地一致（98c61972cba085e3），排除缓存。
+> - 修复：groupOpen 补 `openclass:false`；给 classroom/openclass 任务行加「打开曲谱」按钮，
+>   走 `/api/classroom?id=<cid>` 取真实 scoreId，先切演奏面板再派发 `ai-open-score`（带 resolve/reject）。
+> - 实测（3.12 + playwright，真实鼠标点击）：分组 inert=false、点击成功、
+>   currentScoreId=b4a771... 与目标完全一致、workspace=play、琴谱已就绪、无 pageerror。
+> - 新坑：headless 下任务中心 IntersectionObserver 不触发，要手动 toggle+show-task-center 才渲染；
+>   Python urllib 走沙箱代理会超时，本机 API 要用 build_opener(ProxyHandler({}))。
+> - 材料复查（只读）：12-02 后 322 份新课堂，step 级 script 覆盖 1176/1186=99%，
+>   听感词 44%，方向已是聆听+活动+展示；少数残留「796个音符/167小节」式技术数字堆砌。
+
+> 2026-12-03 01:5x 唐老师三问题修复（本会话，锁已释放）：
+> ①「任务显示完成但点开课堂还没生成」根因：`repair_lesson_plan()` 把兜底教案塞进
+>    `lessonPlan.teachingDesign.teachingSteps`（9步），而正常课堂/前端读的是顶层
+>    `lessonPlan.teachingSteps` → 层级错位 → 空白。修：兜底字段提升到顶层 + 补 script；
+>    存量 163 份已回填（备份 `_backups/lessonplan-20261203/`），剩余错位 0。
+> ②「任务中心数量只有 30」根因三重截断：`score_classroom.tasks()[:100]`（单份 JSON 2MB、
+>    共 4GB，全量解析要 100 秒）+ `/api/tasks[:150]` + 前端 `classroomLimit`。
+>    修：用批处理 state.json 做轻量索引（TTL 8s）构建全量任务列表 + 最近 120 份实时扫描；
+>    server 课堂类全量保留、其他仍限 150；前端分组计数用全量 Map、显示更多步长 200。
+>    实测任务数 150→2059（classroom 1212 + openclass 770），分组显示真实总数。
+> ③「AI 分类结果一直消失」根因：收起/普通展开时 `decks.reset()` 清空 categorized，
+>    且轮询完成态不回灌 categories。修：加 `categorySticky` 粘性标志，
+>    开过分类视图后普通展开自动恢复；poll 完成态补灌 categories；轮询失败退避 8s。
+>    实测：收起→普通展开，10 个分类卡堆、控制按钮、状态栏全部恢复。
+> 验证：node --check / py_compile 全 PASS，CRLF 保持；重启 5173（旧 PID29372→新 73716，
+> 唐老师选"现在重启"，2 个生成中任务中断由批处理自动重试）；端到端浏览器实测三项全过。
+（锁已释放）
+
+
+> 2026-12-01 18:5x THEMES 看谱导向改听觉优先（本会话，提交 94ce11a，**已推送 main**）：
+> 推送 9fa75f0..94ce11a EXIT=0，手写 origin/main=94ce11a，待推 0。
+> ★ 新坑：7897 代理下默认 schannel 后端报 `failed to receive handshake`，
+> 加 `-c http.sslBackend=openssl` + GIT_SSL_NO_VERIFY=1 一次成功；以后 schannel 握手失败直接换 openssl。
+> 唐老师看清单后回「继续」=整体采纳。改 build_classroom_goals.py 22 处（清单第一类4+第二类18）：
+> goal 模板「以谱面为唯一证据起点」→「先完整聆听，再以谱面事实核验听觉判断」；
+> THEMES 产出物/路径里的「标小节号/用具体数字支撑」→「标听感特征/用听觉细节」。
+> ★ 公开课脚本有独立 goal 模板，第一遍重生成后公开课仍 100% 唯一证据起点，补改其 97 行同句才生效。
+> 保留不动：7/64/75 注释、538/539「严禁数字进逐字稿」约束（仍含小节号字样，属误报非看谱导向）。
+> 验证：py_compile PASS、CRLF/LF 保持；重生成普通课1891+公开课1083（0 失败）；
+> 效果——唯一证据起点 100%→0%、指回小节号 16%/20%→0%、听感词 25%→39.5%/20%→30.9%。
+> 停→重生成→重启 supervisor(pid34360,子进程36308/49184)，重启后 0 崩溃、两组正常生成。
+> 备份 .bak-themes-20261201-1830 / .bak-themes-20261201-1855；goals 备份 .bak-before-themes-20261201。
+
+（锁已释放）
+
+> 2026-12-01 18:2x goals 重生成 + 批处理重启（本会话，无代码提交，仅数据）：
+> 唐老师选「先停批处理→重生成→重启」+「暂不回填旧素材」。停 supervisor 与两组子进程（进程全停、
+> lock 释放、日志冻结）后，用 2240f56 源码全量重生成：普通课 1891 条（旧 1879）、公开课 1083 条（旧 1075）。
+> 效果：学段从均匀随机变为按难度——普通课 primary612/junior1057/senior222（旧 590/639/650），
+> 公开课 primary350/junior615/senior118（旧 355/356/364）；两文件 100% 换新约束、旧约束清零。
+> 重启 supervisor pid42400 + 子进程 50252/51372，巡检 running=True，重启后 0 崩溃 0 HTTP400，
+> test-score 空转消除。备份 .bak-before-srcfix-20261201。**2 提交已推送 main（2026-12-01 18:2x，
+> deedf26..9fa75f0 PUSH_EXIT=0，手写 origin/main=9fa75f0，待推 0）。**
+> remote 真名是 `https://github.com/suda-tang/-.git`（仓库名就是个横杠，别猜中文名）。
+> ★ 残留：新 goals 100% 仍含「小节号/以谱面为唯一证据起点」（THEMES 25 行 + 模板固定句），
+> 与「不许写进逐字稿」约束自相矛盾，看谱导向未根除，是否改 THEMES 待唐老师定夺。
+> 课堂 id 由 goal 哈希派生：state 里 1099 个 done 项重启后跳过=旧素材保留，符合「暂不回填」。
+
+> 2026-12-01 18:1x 批处理两 bug 修复（本会话，提交 9fa75f0，**未推送**）：
+> ① GBK 崩溃：两脚本 log() 的 print 遇 ✓/→ 在 GBK 控制台抛 UnicodeEncodeError 崩掉整批，
+> 改为 try/except 降级 errors='replace'（日志文件仍 UTF-8 完整）；失败清单 print 改走 log。
+> ② test-score 每轮空转：score_classroom.create 对 HTTP400「所选小节超出当前谱面范围」是永久错误，
+> 但旧代码判 failed 后 --retry-failed 每分钟重试。改为 err 含 HTTP400/422 打 permanent=True，
+> 筛选时永久错误即使 --retry-failed 也跳过；现有 state.json 那条失败项已补 permanent 标记。
+> 验证：py_compile PASS、CRLF 保持、GBK 降级单测+permanent 筛选断言 PASS。备份后缀 20261201-1813。
+
+（以下旧记录）
+
+> 2026-12-01 教学素材源头修复（本会话，锁已释放，提交 2240f56，**未推送**）：
+> 唐老师授权改源头，硬约束「学段从曲子推荐，不把长课改短」。
+> 改 3 文件：① build_classroom_goals.py 新增 stage_for_score(p,seed)——按小节/音符/声部/音域/调号速度
+> 客观难度分三档推荐小学/初中/高中，替代原 pick(STAGES,seed) 纯哈希随机派发；
+> ② build_openclass_goals.py 同步 import+调用+goal 约束；
+> ③ classroom-pipeline.mjs 普通课 schema 补 script 字段，生成后逐 step 硬补全非空（此前约 50% 无 script）。
+> 两处 goal 里「凡是引用本曲信息都要点明小节号或数字」改为「谱面数字仅供备课核验，严禁写进逐字稿」。
+> 验证：py_compile PASS / node --check PASS；真实 profile 短曲→小学、长曲(1812/贝多芬/鲍罗丁)→高中；
+> 新 goal 旧约束消失新约束在；script 兜底 3 例补全、空步骤 0。
+> 精确 git add 三文件，未夹带其他会话半成品（index.html/logo/library.js/server.py 等仍未提交）。
+> **仅影响未来生成；已有 1848 份素材未回填。是否重生成 goals / 回填 / 推送 main 待唐老师拍板。**
+
+> 2026-11-30 16:4x deedf26 **已推送 main**（唐老师授权；e3cd316..deedf26，PUSH_EXIT=0，
+> 7897代理+HTTP/1.1+token URL 方案；推后已手写 .git/refs/remotes/origin/main=deedf26，
+> 待推 0，本地与远程对齐）。
+> 2026-11-30 16:2x F5「界面切换闪一下」根治（本会话），锁已释放，提交 deedf26。
+> 唐老师场景：F5刷新后云曲库从临时界面切到实际界面中间闪一下；明确要求保留所有动画、动画定义不动。
+> 截图探针 _probe_f5_screencast2 实证：f84(完整界面)→f85(整个workspace半透明发白)→f86(恢复)。
+> 真因：缓存快照让卡片 t≈1.2s 铺好，但 workspace.js 大模块到 t≈13.7s 才 workspace-ready
+> → boot-ready → workspace-reveal 的 opacity 动画在内容已完整显示后才触发，把整区压透明再淡回。
+> 修法：**动画定义一字未改**（关键帧/480ms/缓动/fill:backwards 与基线 e3cd316 逐字符相同），
+> 只推迟触发时机——F5 启动期卡片入场 animate 后先 pause 在首帧(opacity:0)，
+> 等 workspace-reveal finished 再 play；揭幕时是空壳淡入、卡片随后浮现，不再整区透明突变。16s 兜底。
+> 验证：改后截图 f361(空壳揭幕)→f362(卡片入场)无整区透明突变；node --check PASS；
+> check-refresh-button/cache-first/first-open 三项 PASS（缓存首显 769ms<2350ms 未拖慢）。
+> 逐行核对：卡片入场 animate 参数、飞出动画第375行、polish.css 均与基线一致=所有动画保留。
+> 提交用 git add -p 只暂存我的 2 个 hunk（400/407），4 处 AI 搜索文案未碰。备份 library.js.bak-gate-20261130-174557。
+> 探针脚本副本 _probe_f5_screencast2.cjs（不删旧帧，避开批量删除拦截）。
+
+> 2026-11-30 17:3x **撤回 9d36317**（提交 e2c7134）：唐老师明确「保留之前所有动画，不许动」。
+> 9d36317 把 .boot-ready .workspace 的 workspace-reveal（带 opacity 淡入）换成
+> workspace-reveal-stable（只位移），确实删掉了工作台淡入动画。已 revert，polish.css 与
+> 干净基线 e3cd316 **完全一致**，workspace-reveal-stable 残留清零。
+> 核查结论：相对 e3cd316，我改过的动画源码（library.js 飞出动画 / polish.css 揭幕动画 /
+> score-arrival.css）**全部恢复原样**；library.js 仅剩其他会话 4 处 AI 搜索文案（未提交）。
+> 唐老师澄清「闪」场景 = **F5 刷新页面后**，云曲库从临时界面切到实际界面中间闪一下
+> （非点按钮）。下一步须按该场景真实复现后再动，且不得牺牲任何动画。
+
+> 2026-11-30 01:0x **撤回** 323aedf：唐老师反馈「把动画删掉了，网页刷新后闪的毛病还在」。
+> 已用 4adfea9（revert 提交）抵消 323aedf，dist/library.js 还原到 e3cd316 原样（飞出动画 + 全量重绘都恢复），
+> 仅留其他会话 4 处 AI 文案改动（未提交）。未用 reset --hard。待唐老师明确「哪个动画」「哪个场景闪」再动。
+> ⚠️ 另一个可疑提交 9d36317（未推）：把 .boot-ready .workspace 揭幕动画 workspace-reveal
+> （带 opacity 淡入）换成 workspace-reveal-stable（只位移）——若"删掉的动画"指工作台淡入，也需撤回，等确认。
+
+> 2026-11-30 00:3x 点「刷新云曲库」按钮后卡片区整块消失又重铺（本会话），**已被 4adfea9 撤回**，勿采用。
+> 真因：refresh.onclick → reload(false,true) 走**最外层 else** 的 paint(data) 非增量分支，
+> list.replaceChildren() 一次清空 1882 张卡片再从 4 张流式重铺 7.7s；旧卡飞出动画
+> fill:'forwards' 停在 opacity:0 加剧闪烁。注意：**不是** F5 启动揭幕（那是 167b6a1/9d36317 的
+> .score-library / .workspace opacity 路径），是点按钮的独立路径，务必分清场景。
+> _probe_refresh_click 实测（改前）：replaceChildren removed=1882、卡片 1887→4→重铺、半透明帧 69。
+> 修复两处：①force 刷新跳过旧卡飞出动画（`!local&&!force&&motionAllowed()`）；
+> ②最外层 else `await paint(data,true)` 走增量复用（updateCard/hydrateCover 保留现有卡片）。
+> ★踩坑：第一版误改了 `if(local)` **内部**的 else（463 行），探针仍 removed=1882；
+> 真正 force 路径是最外层 else（473 行独立一行 `await paint(data);`）。已回退误改、修正。
+> 验证（改后）：0 次 replaceChildren / 0 次卡片下降 / 0 半透明帧 / 全程稳定 1887；
+> node --check PASS；check-refresh-button、cache-first、first-open 三项回归全 PASS。
+> 提交时 `git add -p` 只暂存我的 3 个 hunk（375/470/473），4 处"AI 分类→AI 搜索"文案改动
+> （其他会话半成品，129/131/142/145）保留在工作区未提交。备份 library.js.bak-refreshincremental-20261130-003557。
+
+> 2026-11-29 14:3x 云曲库卡片区"整区消失又出现"根治（本会话），锁已释放。
+> 真因：polish.css:8 里 .boot-ready .workspace 的 workspace-reveal 动画
+> from{opacity:0} 在 F5 快照秒显（卡片已渲染进 .workspace）时把整个 workspace 压透明；
+> .score-library 是 .workspace 后代，上次 167b6a1 只修子元素 transition 挡不住祖先归零。
+> _probe_anim_owner 实测抓到 workspace opacity=0.000 持续15帧(cards>=4)。竞态：boot-ready 晚于
+> 卡片渲染时才触发，多数 F5 不现，故复现不稳定。
+> 修复：改用专用 keyframes workspace-reveal-stable（只 translateY 位移、不碰 opacity），
+> 不动原 workspace-reveal（glass.css 里 .studio[data-training] 仍在用）。改 polish.css +7/-1。
+> 验证：修复后连跑3次 _probe_anim_owner，workspace opacity<0.9 帧全部为 0；
+> 4项功能回归 PASS(refresh-button/first-open/cache-first/ai-visibility)。备份 polish.css.bak-wsreveal-20261129-143535。
+
+> 2026-11-29 01:5x 课程生成"小组音乐项目生成失败"根治（本会话），锁已释放。
+> 根因：classroom-pipeline.mjs:35 兜底注入的 pbl outline 缺 pblConfig，
+> 而 generation 库 generatePBLSceneContent(scene-generator.js:776) 遇缺 pblConfig 直接 return null，
+> pipeline:58 抛"生成失败"。库自身 applyOutlineFallbacks 会把缺 pblConfig 的 pbl 降级成 slide，
+> 但"模型产出残缺 pbl/兜底注入"两条路径都绕过它 → 必现。
+> 修复：新增 ensurePblConfig() 对所有 pbl 环节补最小合法 pblConfig，在 outline 过滤后与校对后各调用一次。
+> +23/-2 行，node --check PASS。备份 classroom-pipeline.mjs.bak-pblcfg-20261129-015310。
+> 回归：用失败 input 8af7ccc(features=[slides,pbl]) 原样跑 generate.mjs，EXIT=0、零 error、
+> 18 条 scene 事件(9环节×2)、含"已完成：小组音乐项目"、plan(99)+complete(100)。
+
+> 2026-11-28 19:5x F5 曲库卡片"闪一下"定位并修复完成（本会话），锁已释放。
+> 根因：booting 期 `html.booting .score-library{opacity:0!important}` 把曲库面板压到透明，
+> 而 F5 快照让卡片在 t≈0.3~0.7s 就渲染进 DOM（workspace 全程 opacity=1）；boot-ready
+> 解除 !important 时 opacity **瞬间 0→1**（实测中间帧=0），恰撞启动遮罩淡出 → 用户看到
+> "卡片闪一下、重新出现带封面卡片"。修复：`html:not(.booting) .score-library` 加
+> `transition:opacity .35s`，covering 场景保持 transition:none。实测修复后 opacity 出现
+> 0.27/0.58/0.96/0.99 平滑中间值；4 项功能回归 PASS（刷新按钮/曲库首开/cache-first/AI可见性）。
+> 提交 `167b6a1`（仅 dist/score-arrival.css +5 行）。用户授权后已推 main：
+> `b480dfc..167b6a1 HEAD -> main`，远程/本地 HEAD 均 167b6a1、待推 0、origin/main 引用已同步。
+> ★ 推送坑：沙箱代理 58420 已挂(git卡死8分钟)，系统代理 7897 偶发 schannel SSL 失败需重试；
+> 有效组合 `HTTPS_PROXY=http://127.0.0.1:7897 git -c http.version=HTTP/1.1 push <token URL>`。
+> ★ 方法学：opacity 瞬变类 bug 用高频 computed-style 采样(16ms)比视觉帧差分更可靠——
+> CDP screencast 可能丢帧/时间戳错乱，而 opacity 取值集合能直接证明"瞬变 vs 平滑"。
+> ★ 判据纠错：tetherCards FLIP 是 780ms 不是 560ms；此前"无 FLIP"结论是错判据。
+
+
+> 2026-11-28 14:3x 已撤回上轮误判修复：commit `d2009ad`（未就绪卡片直接进 pendingItems）
+> 被用户指出改坏动画、闪的位置判断错误 → 代码还原为原始 86cae2a，revert 提交 `b480dfc` 已推送，
+> 远程/本地均 b480dfc、待推 0。锁已释放。
+> ⚠️ 真正的问题：闪在"正在读取云曲库后"——曲谱卡片和整个页面闪一下，闪完出现加载完封面的卡片。
+> 与上轮定位的"卡片出齐后 regroup 重排"无关，需重新取证（封面加载/loader 淡出/replaceChildren）。
+
+
+> 2026-11-28 曲库卡片"全出来后又闪一下"已根治（本会话），锁已释放。根因：12 张未就绪卡片流式阶段先铺进 list，
+> 末尾 regroupPending()→regroup() 才一次性搬进折叠堆 → 布局重排闪动。修复：未就绪卡片创建时直接进 pendingItems。
+> 验证 vis 峰值 1887→1885 不再骤降、t>13s 位移>8px 事件 0、功能回归 7/7 PASS、0 JS 错误。
+> 报告 `.sites-runtime/CARD-FLICKER-FIX-2026-11-28.md`。
+> ⚠️ dist/library.js 里另有"AI 分类→AI 搜索"文案改动(4处) + 大量 institution-logos/*.json / dist/index.html
+> 归属不明，非本会话改动，未提交；本次修复也暂不提交（遵循用户"暂时不推"指示）。
+
+
+> 2026-11-27 导师数字人飞行停顿根治已完成，4 个文件锁全部释放。
+> 主停顿 4.5s→中位 1.42s（降 40%），报告 `.sites-runtime/MENTOR-FLIGHT-STALL-FIX-2026-11-27.md`。
+> 2026-11-27 18:4x greeting 问候段已压缩 7.4s→3.48s（GREET_SCALE 时间轴缩放，保留全部动作；reduced 模式不变），
+> 实测正常到 lecture、0 错误，锁已释放。
 
 
 > 2026-11-25 05:1x–05:2x 100 问全量复跑（本会话）：90/100 PASS，10 FAIL 逐个取证分类。

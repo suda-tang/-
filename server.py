@@ -1008,7 +1008,12 @@ class Handler(SimpleHTTPRequestHandler):
             for job in jobs:
                 if not job.get('scoreTitle'):job['scoreTitle']=background_jobs.score_title(job.get('digest'))
             from idle_runtime import foreground
-            return self.json_response({'tasks':sorted(jobs,key=lambda j:(j.get('status') not in ('queued','running'),-j.get('created',0)))[:150],'foreground':foreground()})
+            # ★ 2026-12-03：任务中心数量截断根治。旧 [:150] 让 2000 份课堂只显示百余条。
+            # 课堂类任务（由 score_classroom 的轻量索引提供）全量保留；其他任务仍限 150 防超大响应。
+            ordered=sorted(jobs,key=lambda j:(j.get('status') not in ('queued','running'),-j.get('created',0)))
+            classroom_jobs=[j for j in ordered if j.get('kind') in ('classroom','openclass')]
+            other_jobs=[j for j in ordered if j.get('kind') not in ('classroom','openclass')][:150]
+            return self.json_response({'tasks':classroom_jobs+other_jobs,'foreground':foreground()})
         if path.startswith('/api/fingering/'):
             import fingering_service
             return self.json_response(fingering_service.status(path.split('/')[-1]))

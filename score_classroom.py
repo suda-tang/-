@@ -44,9 +44,24 @@ def repair_lesson_plan(course):
   if not steps:
    steps=[{'title':s.get('title') or ('环节 %d'%(i+1)),'teacherPrompt':'','studentActivity':'','anticipatedResponse':'','followUp':'','evidence':''} for i,s in enumerate(scenes)]
  td['teachingSteps']=steps
+ # ★ 2026-12-03：generate.mjs 正常产物把 teachingDesign 的字段提升到 lessonPlan 顶层
+ #   （lessonType/objectives/keyPoints/teachingSteps 等），旧兜底却整包塞进
+ #   lessonPlan.teachingDesign。前端 score-classroom.js:209 读的是顶层，
+ #   结果「任务显示已完成、点开课堂教案却一片空白」。这里对齐正常结构。
  for k in ('lessonType','learnerAnalysis','keyPoints','difficulties','preparation','assessment','differentiation'):
   if k in td and td[k] in (None,'',[],{}):
    td.pop(k,None)
+ # 兜底 step 原本没有 script；逐字稿缺失也会让课堂显得「没生成」，补上可读文本
+ for step in td['teachingSteps']:
+  if not isinstance(step,dict):continue
+  if not str(step.get('script') or '').strip():
+   parts=[str(step.get(k) or '').strip() for k in ('teacherPrompt','studentActivity','followUp','anticipatedResponse')]
+   step['script']=' '.join(x for x in parts if x) or ('【本环节逐字稿待补：'+str(step.get('title') or '课堂环节')+'】')
+ # 把 teachingDesign 的字段提升到 lessonPlan 顶层，与正常产物一致
+ for k,v in td.items():
+  if k!='teachingSteps' and (k not in lp or lp[k] in (None,'',[],{})):
+   lp[k]=v
+ lp['teachingSteps']=td['teachingSteps']
  lp['teachingDesign']=td
  course['lessonPlan']=lp
  return True
@@ -328,15 +343,49 @@ def handle(handler):
  except (ValueError,FileNotFoundError,KeyError) as error:return handler.json_response({'error':str(error)},400)
  except Exception as error:return handler.json_response({'error':'课堂服务暂不可用：'+str(error)},500)
 
+# ★ 2026-12-03：任务中心数量截断根治。
+#   旧实现只读最近 100 份课堂 JSON（单份 2MB、共 4GB，全量解析要 100 秒），
+#   导致任务中心永远只显示 100 条、真实 2000 份课堂看不见。
+#   批处理 state.json 已是轻量索引（title/classroomId/status/at），
+#   这里用它构建全量任务列表（带 TTL 缓存），再叠加最近 120 份实时扫描覆盖进度。
+_TASK_INDEX={'at':0,'rows':[]}
+def _batch_index():
+ now=time.time()
+ if _TASK_INDEX['rows'] and now-_TASK_INDEX['at']<8:return _TASK_INDEX['rows']
+ rows=[]
+ base=ROOT/'.sites-runtime/classroom-batch'
+ for name,is_open in (('state.json',False),('state-openclass.json',True)):
+  try:state=json.loads((base/name).read_text(encoding='utf-8'))
+  except (OSError,ValueError):continue
+  for sid,entry in (state.get('items') or {}).items():
+   if not isinstance(entry,dict):continue
+   cid=entry.get('classroomId')
+   if not cid:continue
+   st=entry.get('status')
+   status={'done':'complete','failed':'failed','queued':'queued','running':'running'}.get(st,'complete')
+   rows.append({'id':'classroom-'+cid,'kind':'openclass' if is_open else 'classroom',
+     'scoreTitle':entry.get('title') or '未命名课堂','created':entry.get('at') or 0,
+     'status':status,'progress':100 if status=='complete' else 0,
+     'stage':entry.get('error') or ('课程已保存' if status=='complete' else '排队生成中'),
+     'label':'公开课课堂' if is_open else '曲谱课堂','openClass':is_open})
+ _TASK_INDEX['at']=now;_TASK_INDEX['rows']=rows
+ return rows
 def tasks():
  result=materials.tasks()
- for path in sorted(STORE.glob('*.json'),key=lambda p:p.stat().st_mtime,reverse=True)[:100]:
+ seen=set()
+ # 最近 120 份实时扫描：保证进行中/刚完成任务的进度与状态准确
+ for path in sorted(STORE.glob('*.json'),key=lambda p:p.stat().st_mtime,reverse=True)[:120]:
   if path.name.endswith('.input.json'):continue
   try:
    c=read(path.stem);status=c['status']
    message=c['message']
    if status in ('queued','generating') and c['id'] not in ACTIVE:status='failed';message='服务重启中断了课堂生成，请在曲谱课堂重试。'
    is_open=bool(c.get('openClass'))
+   seen.add(c['id'])
    result.append({'id':'classroom-'+c['id'],'kind':'openclass' if is_open else 'classroom','scoreTitle':c['title'],'created':c['createdAt'],'status':'running' if status=='generating' else status,'progress':c['progress'],'stage':message,'label':('公开课课堂' if is_open else '曲谱课堂'),'openClass':is_open})
   except (OSError,ValueError,KeyError):continue
+ # 批处理索引补全历史课堂（去重实时扫描的）
+ for row in _batch_index():
+  cid=row['id'].replace('classroom-','')
+  if cid not in seen:result.append(row)
  return result
