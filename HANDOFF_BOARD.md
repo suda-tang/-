@@ -78,6 +78,30 @@
 >    实测：收起→普通展开，10 个分类卡堆、控制按钮、状态栏全部恢复。
 > 验证：node --check / py_compile 全 PASS，CRLF 保持；重启 5173（旧 PID29372→新 73716，
 > 唐老师选"现在重启"，2 个生成中任务中断由批处理自动重试）；端到端浏览器实测三项全过。
+
+**[推送] 2026-12-03 02:1x 1cf65a1 + 7bc7625 已推送 main**：push EXIT=0，
+输出 `94ce11a..7bc7625 main -> main`；手写 origin/main=7bc7625。GitHub API 复核
+远程 main=7bc7625（message 为「任务中心三问题」），待推 0。
+★ 7897 代理下 openssl+HTTP/1.1 推送正常，但 ls-remote 偶发卡住 → 改用 API 复核更快。
+
+（锁已释放）
+
+> 2026-12-03 14:0x 「打开任务中心已生成课堂，却停在未生成表单页」根治（本会话，仅动 dist/workspace.js）：
+> - 唐老师澄清：不是章节"· 待生成"，是**曲谱课堂停在"待输入生成选项"的课程设置表单页**。
+> - 全量扫描 2035 份已完成课堂：2024 份 outlines==scenes、phase 全 ready（10 个是并发连接重置、
+>   1 份仅缺 teachingSteps 但章节齐），数据层无问题；12 个未就绪曲谱都是测试数据、与课堂无关。
+> - 真因：`score-classroom.js` 挂载末尾 `const last=saved('classroom-score:'+sid)||saved('classroom-last');
+>   const ready=last?open(last):...` 会**自动打开 localStorage 里上一堂课**；而 `workspace.js:171`
+>   `classroom-open` 处理器 `await loadClassroom()` 后立刻 `open(目标.id,true)`，两次 open 并发，
+>   `bindingVersion` 竞态让目标的 open 因 `version!==bindingVersion` 直接 return →
+>   界面停在旧课堂/未生成表单页。复现：预置 classroom-last 指向另一课堂，点开目标仍显示旧/表单。
+> - 修：`classroom-open` 里先 `try{await api.ready}catch{}` 等自动打开收工，再 `await api.open(目标)`。
+> - 回归（预置旧 classroom-last）：点开目标 8 章节/100%/教案13项/config 收起，通过；
+>   普通点开 Toccata 15s 后 9 章节/100%（大曲要 8-15s，之前误判的"失败"只是等待不足）。
+> - 备份 `D:/code/2026-10-02-01-58-59/_backups/workspace.js.bak-*`；node --check PASS。
+> - 提交 `2696db4`（仅 workspace.js + 看板，零夹带 institution-logos/index.html/voice_*），**未推送**。
+> - 新坑：headless 下任务中心 IntersectionObserver 不触发，要手动 toggle + workspace-ready + show-task-center。
+
 （锁已释放）
 
 

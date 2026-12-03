@@ -168,7 +168,13 @@ classroom.addEventListener('toggle',()=>{if(classroom.open)loadClassroom().catch
 document.addEventListener('ai-classroom-context',event=>event.detail.resolve(classroomApi?.state()||{status:'not-loaded',open:false}));
 document.addEventListener('ai-classroom-command',async event=>{try{const value=event.detail.value||{};if(!['status','close'].includes(value.operation)){document.querySelector('.workspace-nav [data-panel="play"]')?.click();classroom.open=true;}const api=await loadClassroom();await api.ready;const result=await api.command(value);event.detail.resolve(result);}catch(error){event.detail.reject(error);}});
 document.addEventListener('ai-create-classroom',async event=>{document.querySelector('.workspace-nav [data-panel="play"]')?.click();classroom.open=true;try{const api=await loadClassroom();await api.ready;const result=await api.create(event.detail.settings||{});event.detail.resolve(result);classroom.scrollIntoView({behavior:'smooth',block:'nearest'});}catch(error){event.detail.reject(error);}});
-document.addEventListener('classroom-open',async event=>{document.querySelector('.workspace-nav [data-panel="play"]')?.click();classroom.open=true;try{await(await loadClassroom()).open(event.detail.id,true);classroom.scrollIntoView({behavior:'smooth',block:'center'});}catch(error){classroom.querySelector('.classroom-mount').textContent=error.message;}});
+document.addEventListener('classroom-open',async event=>{document.querySelector('.workspace-nav [data-panel="play"]')?.click();classroom.open=true;try{const api=await loadClassroom();
+ // 课堂模块挂载时会自动 open(localStorage 里的 classroom-last/classroom-score)。
+ // 若不先等它结束就 open 目标，两次 open 的 bindingVersion 会互相打断：
+ // 目标 open 因 version!==bindingVersion 直接 return，界面停在旧课堂/未生成表单页。
+ // 这就是「任务中心点开已生成课堂，却仍是未生成表单」的根因。先等自动打开收工。
+ try{await api.ready}catch{}
+ await api.open(event.detail.id,true);classroom.scrollIntoView({behavior:'smooth',block:'center'});}catch(error){classroom.querySelector('.classroom-mount').textContent=error.message;}});
 const sampleButton=$('#sample-button'),altRecognize=$('#alt-recognize'),librarySettings=$('.score-library .library-settings'),bottomSettings=$('.service-controls .technical');
 if(bottomSettings){const actions=document.createElement('div');actions.className='library-settings-actions';
  if(sampleButton){sampleButton.className='small-button';actions.append(sampleButton);}
