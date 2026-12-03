@@ -46,6 +46,32 @@
 
 占锁 / 释放都改这一节。当前为空 = 暂无人在占锁。
 
+> ✅ 2026-12-03 16:xx 上述锁已释放（iPad 慢体验优化 + 课堂内容复查均已完成，未提交）。
+> 详见下方「2026-12-03 iPad 打开课堂体验 + 内容复查」条目。当前文件锁：空。
+
+> 2026-12-03 16:xx iPad「打开课堂」体验优化（本会话，动 dist/task-center.js / workspace.js / score-classroom.js，未提交）：
+> - 实测定位：`await api.ready` **不是**主因（有/无首轮均约 10s）；真瓶颈是首次动态 import + 2MB 课堂 JSON 解析 + DOM 渲染
+>   （PerformanceObserver 19 个 long task，最大 1139ms）。`/api/tasks` 3.8s、`/api/classroom` 0.9s。
+> - 改法（不动渲染/动画，只补反馈）：① `task-center.js` 的 `classroom-open` 带 `title=item.scoreTitle`；
+>   ② `workspace.js` 的 `loadClassroom(label)` 让首次 pending 直接显示「正在打开《曲名》课堂…」，
+>   已缓存时 `loadClassroom` 后补一条 `.classroom-opening-hint`（避免被 `replaceChildren` 抹掉）；
+>   ③ `score-classroom.js` 的 `open(id,loadScore,hintText)` 同步把状态栏置为 hintText + 进度归零。
+> - 踩坑：原写法 `setTextPercent('0%')` 函数不存在（setText 是 display() 内局部函数，open() 访问不到）→ 改为直接
+>   `$('.classroom-percent').textContent='0%'` + 设 aria-valuetext。node --check 三文件全过。
+> - 回归（`_verify_ipad_hint.py`，iPad 模拟 + 预置不同 classroom-last 制造竞态）：
+>   点击同步即显示带曲名提示 ✅ / 300ms 内持续提示 ✅ / 11.8s 后目标课堂 100% 且 8 章节 ✅ /
+>   未回退未生成表单页 ✅ / 无 pageerror ✅。**竞态修复未回归。**
+> - 结论：真等待时间（约 12s）未缩短，消除的是「点了没反应/像没生成」的空窗错觉。要真正提速需另立项（JSON 瘦身/分片/缓存）。
+
+> 2026-12-03 16:xx 新生成课堂内容复查（`_recheck_lessons_v2.py`，修正正则捕获组+字段源，最近 80 份）：
+> - 好消息：listen 80/80、formal 80/80 —— 课堂语言、聆听/小组/展示齐全，**像正式课了**。
+> - 仍存在：① goal 谱面台账 80/80（"共X小节/Y个音符/MIDI/BPM/第N小节"）；
+>   ② 学生逐字稿技术数字 78/80（第N小节/拍号/声部C）；③ 看谱导向 76/80；
+>   ④ 学段失配 20/80（巴赫平均律赋格、大提琴组曲、卡农、迪亚贝利奏鸣曲等被判 primary；
+>   primary + 90分钟 17 份）。根因：`stage_for_score` 只看 5 个客观数字、体裁关键词未参与、
+>   duration 与学段独立随机（小学也可能 90 分钟）。禁令虽写在 goal 第 538-540 行，但 facts_text 仍塞进 goal 正文第 533 行，
+>   模型照抄 → 禁令与正文自相矛盾。改法清单已给唐老师，**待其确认后再动源头，未重生成/未回填**。
+
 > 2026-12-03 00:4x 公开课任务「打开曲谱」修复（本会话，仅动 dist/task-center.js）：
 > - 真因①：**groupOpen 缺 openclass 键** → `classList.toggle('is-expanded',undefined)`
 >   在 DOMTokenList 里是「切换」而非「强制设置」，公开课组**看起来展开**（有 is-expanded），

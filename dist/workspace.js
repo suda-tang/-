@@ -155,10 +155,10 @@ function prepareClassroom(){
 if(new URLSearchParams(location.search).get('tour')!=='1')afterWorkspace(()=>prepareClassroom(),{delay:1800});
 else window.addEventListener('mentor-resources-released',()=>afterWorkspace(()=>prepareClassroom(),{delay:800}),{once:true});
 classroom.querySelector('summary').addEventListener('pointerenter',()=>{void prepareClassroom().catch(()=>{});},{once:true});
-function loadClassroom(){
+function loadClassroom(label){
  if(!classroomPromise){
   const mount=classroom.querySelector('.classroom-mount');
-  const pending=document.createElement('div');pending.className='classroom-opening';pending.setAttribute('role','status');pending.textContent='正在打开课堂…';mount.replaceChildren(pending);mount.setAttribute('aria-busy','true');
+  const pending=document.createElement('div');pending.className='classroom-opening';pending.setAttribute('role','status');pending.textContent=label||'正在打开课堂…';mount.replaceChildren(pending);mount.setAttribute('aria-busy','true');
   // Let the native disclosure and its placeholder paint before module initialization.
   classroomPromise=new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))).then(()=>prepareClassroom()).then(({mountClassroom})=>(classroomApi=mountClassroom(mount))).catch(error=>{classroomPromise=null;mount.replaceChildren();const message=document.createElement('p');message.textContent='课堂未能载入：'+error.message;const retry=document.createElement('button');retry.type='button';retry.textContent='重试';retry.onclick=()=>loadClassroom().catch(()=>{});mount.append(message,retry);throw error;}).finally(()=>mount.removeAttribute('aria-busy'));
  }
@@ -168,13 +168,19 @@ classroom.addEventListener('toggle',()=>{if(classroom.open)loadClassroom().catch
 document.addEventListener('ai-classroom-context',event=>event.detail.resolve(classroomApi?.state()||{status:'not-loaded',open:false}));
 document.addEventListener('ai-classroom-command',async event=>{try{const value=event.detail.value||{};if(!['status','close'].includes(value.operation)){document.querySelector('.workspace-nav [data-panel="play"]')?.click();classroom.open=true;}const api=await loadClassroom();await api.ready;const result=await api.command(value);event.detail.resolve(result);}catch(error){event.detail.reject(error);}});
 document.addEventListener('ai-create-classroom',async event=>{document.querySelector('.workspace-nav [data-panel="play"]')?.click();classroom.open=true;try{const api=await loadClassroom();await api.ready;const result=await api.create(event.detail.settings||{});event.detail.resolve(result);classroom.scrollIntoView({behavior:'smooth',block:'nearest'});}catch(error){event.detail.reject(error);}});
-document.addEventListener('classroom-open',async event=>{document.querySelector('.workspace-nav [data-panel="play"]')?.click();classroom.open=true;try{const api=await loadClassroom();
+document.addEventListener('classroom-open',async event=>{document.querySelector('.workspace-nav [data-panel="play"]')?.click();classroom.open=true;
+ const hint=String(event.detail.title||''),hintText=hint?'正在打开《'+hint+'》课堂…':'正在打开课堂…';
+ // ★ iPad 体验：首次动态 import + 2MB JSON 解析 + DOM 渲染要 8-15 秒。
+ // 首次加载由 loadClassroom(hintText) 里的 pending 直接显示带曲名进度；
+ // 已缓存时 loadClassroom 立即返回，这里补一个提示，避免 await api.ready（自动恢复旧课堂）期间看起来没反应。
+ try{const api=await loadClassroom(hintText);
+ const mount=classroom.querySelector('.classroom-mount');
+ if(!mount.querySelector('.classroom-opening-hint')&&!mount.querySelector('.classroom-status')?.textContent){const progress=document.createElement('p');progress.className='classroom-opening-hint';progress.textContent=hintText;mount.prepend(progress);setTimeout(()=>progress.remove(),20000);}
  // 课堂模块挂载时会自动 open(localStorage 里的 classroom-last/classroom-score)。
  // 若不先等它结束就 open 目标，两次 open 的 bindingVersion 会互相打断：
  // 目标 open 因 version!==bindingVersion 直接 return，界面停在旧课堂/未生成表单页。
- // 这就是「任务中心点开已生成课堂，却仍是未生成表单」的根因。先等自动打开收工。
  try{await api.ready}catch{}
- await api.open(event.detail.id,true);classroom.scrollIntoView({behavior:'smooth',block:'center'});}catch(error){classroom.querySelector('.classroom-mount').textContent=error.message;}});
+ await api.open(event.detail.id,true,hintText);classroom.scrollIntoView({behavior:'smooth',block:'center'});}catch(error){classroom.querySelector('.classroom-mount').textContent=error.message;}});
 const sampleButton=$('#sample-button'),altRecognize=$('#alt-recognize'),librarySettings=$('.score-library .library-settings'),bottomSettings=$('.service-controls .technical');
 if(bottomSettings){const actions=document.createElement('div');actions.className='library-settings-actions';
  if(sampleButton){sampleButton.className='small-button';actions.append(sampleButton);}
