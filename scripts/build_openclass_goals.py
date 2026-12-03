@@ -31,6 +31,7 @@ import urllib.request
 from build_classroom_goals import (
     as_int, evidence_lines, tags_for, title_of, pick, GUARD, THEMES,
     ROLES, PRODUCTS, STAGES, DURATIONS, OPENERS, FALLBACK_TAGS, stage_for_score,
+    duration_for_stage,
 )
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -82,9 +83,10 @@ def build_openclass_goal(score_id, p, fallback_title, salt=0):
     role = pick(ROLES, seed + '|role')
     product = pick(PRODUCTS, seed + '|product')
     stage_key, level, stage_word = stage_for_score(p, seed)
-    duration = pick(DURATIONS, seed + '|duration')
+    duration = duration_for_stage(stage_key, seed)
     opener = pick(OPENERS, seed + '|opener')
 
+    # 2026-12-03：谱面数字只留给教师备课核验，绝不进 goal 正文（同 classroom 脚本）。
     facts_text = '；'.join(facts)
     driving = ('请把核心问题「%s？」落到一个真实情境里——例如向校内外观众公开展示、'
                '或为某个真实听众解决一个具体的音乐问题，而不是停在“赏析这首曲子”。' % theme['q'])
@@ -94,21 +96,22 @@ def build_openclass_goal(score_id, p, fallback_title, salt=0):
         '为《%s》设计一节 %d 分钟的%s音乐公开课（项目式学习 PBL），学生是%s，课堂身份是%s。'
         '%s'
         '本课的真实驱动情境是：%s'
-        '先完整聆听本曲录音，再以谱面事实核验你的听觉判断：%s。'
+        '先完整聆听本曲录音，把听到的变化、情绪与想象记下来，再用本曲真实的音乐片段去核对你自己的判断。'
         '围绕这个真实问题，按以下项目式路径展开：①以「%s」作为小组协作探究的主线；'
         '②%s'
         '③课堂最终产出是%s（须是可公开展示、可被同伴评价的具体成果，而非一张纸）。'
         '评价重点：%s。请在每个环节都写明：可观测的学习目标与成功标准、嵌入式形成性评价、'
         '板书设计、逐字讲稿；板书、课件与讲稿三者须一致。'
         '%s'
-        '请据此安排完整聆听、小组协作、公开展示与反思；'
-        '2026-12-01：上述谱面数字仅供备课核验，严禁把小节号、音符数、速度、MIDI音域等技术数字写进教师逐字稿；'
-        '公开课逐字稿对学生只讲听到的音乐、情感与音乐意义，用学生听得懂的话；小节号只允许写在 evidence 等教师备注里。'
+        '请据此安排完整聆听、小组协作、公开展示与反思。'
+        '【给模型写逐字稿的硬约束】面向学生只讲听到的音乐、情绪、画面与音乐意义，用学生听得懂的话；'
+        '严禁把小节号、音符数、速度值、MIDI音域、声部编号等技术数字写进任何教师或学生逐字稿。'
+        '【教师备课核验数据，仅备查，不进逐字稿】%s'
         '本节须达到可对外观摩的公开课水准。'
         % (title, duration, stage_word, level, role,
            opener, driving,
-           facts_text, theme['chain'], showcase, product,
-           theme['assess'], OPENCLASS_GUARD)
+           theme['chain'], showcase, product,
+           theme['assess'], OPENCLASS_GUARD, facts_text)
     )
     return goal[:2800], dict(theme=theme['name'], role=role, product=product,
                              schoolStage=stage_key, level=level,
