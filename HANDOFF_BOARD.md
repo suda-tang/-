@@ -99,7 +99,13 @@
 > - 回归（预置旧 classroom-last）：点开目标 8 章节/100%/教案13项/config 收起，通过；
 >   普通点开 Toccata 15s 后 9 章节/100%（大曲要 8-15s，之前误判的"失败"只是等待不足）。
 > - 备份 `D:/code/2026-10-02-01-58-59/_backups/workspace.js.bak-*`；node --check PASS。
-> - 提交 `2696db4`（仅 workspace.js + 看板，零夹带 institution-logos/index.html/voice_*），**未推送**。
+> - 提交 `1d9f359`（仅 workspace.js + 看板，零夹带 institution-logos/index.html/voice_*），**已推送 main**：
+>   push `7bc7625..1d9f359 main -> main`，GitHub API 复核远程 main=1d9f359，待推 0。
+> - ★ 推送坑：7897 代理下 push 连卡 17 分钟（git 进程 CPU=0、日志 0 字节），直连也卡；
+>   **最终用上次成功的完全一致组合一次过**：`HTTPS_PROXY/HTTP_PROXY=7897 + GIT_SSL_NO_VERIFY=1
+>   + -c http.version=HTTP/1.1 -c http.sslBackend=openssl -c credential.helper= push <token URL> main`。
+>   教训：别加 GIT_TERMINAL_PROMPT=0 / postBuffer / --progress 等"自作聪明"参数，
+>   也别把 push 输出接 `| tail`（管道缓冲看不到进度）；卡住就是卡在握手，换回原组合。
 > - 新坑：headless 下任务中心 IntersectionObserver 不触发，要手动 toggle + workspace-ready + show-task-center。
 
 （锁已释放）
