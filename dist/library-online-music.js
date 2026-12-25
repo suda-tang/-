@@ -72,6 +72,25 @@ export function mountOnlineMusic(browser,input,{onImported}={}){
  attachResults();
  document.addEventListener('library-tour-opened',()=>{if(!input.value.trim()){resetResults();section.hidden=true;}});
  let controller=null,revision=0;
+// ★ 2026-12-21：本地库搜不到时 library.js 会在状态栏写「未找到相关曲谱」，
+//   但网易云/酷我其实已经把结果塞进来了。用户只看到「未找到」就以为搜不到音乐。
+//   这里在网络卡片落地/状态栏被改写时纠正文案（纯 DOM 查询，不依赖内部变量）。
+const fixOnlineStatus=()=>{
+ const n=document.querySelectorAll('.library-online-results [data-online-id]').length;
+ if(!n)return;
+ const st=browser.querySelector('.library-search-status'),label=st?.querySelector('span');
+ if(!label)return;
+ const text=label.textContent;
+ // 首张卡片落地时(n=1)就会改写文案；后续卡片继续到达时要同步刷新数字，
+ // 所以也认自己写过的文案，避免永远停在「找到 1 首」。
+ if(text==='未找到相关曲谱'||text.indexOf('首网络版本')>=0){
+  const next='找到 '+n+' 首网络版本（见下方音乐平台）';
+  if(text!==next)label.textContent=next;
+  const clock=st.querySelector('small');if(clock)clock.textContent='网易云 / 酷我';
+ }
+};
+const statusEl=browser.querySelector('.library-search-status');
+if(statusEl)new MutationObserver(fixOnlineStatus).observe(statusEl,{childList:true,subtree:true,characterData:true});
  let autoSearch=0;
  input.addEventListener('input',()=>{stopPreview();++revision;controller?.abort();search.disabled=false;
   const typed=input.value.trim();resetResults();message.textContent='';syncSection();
@@ -158,6 +177,7 @@ export function mountOnlineMusic(browser,input,{onImported}={}){
    card.inert=true;
    bucket.items.append(card);
    bucket.count.textContent=bucket.items.children.length+' 首';
+  fixOnlineStatus();
   };
   async function loadPage(pages,only){
    if(busy||current!==revision)return;busy=true;search.disabled=true;started=performance.now();searchStage='正在查询音乐来源';paintSearch();message.textContent='';syncSection();

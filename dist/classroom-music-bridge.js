@@ -13,6 +13,27 @@ export function attachActivityMusic(iframe,channel,host){
    switch(action?.type){
     case 'state':break;
     case 'play':await host.call('ai-play-score',{},60000);break;
+    // 2026-12-14：互动课件常写 window.maic.music.play(起始小节, 结束小节)，
+    // 但旧实现 play:()=>command({type:'play'}) 把参数丢了，导致"听第5-8小节"永远从头播。
+    case 'play-range':{
+     const from=Number(action.from),to=Number(action.to);
+     if(!Number.isInteger(from)||from<1)throw Error('请给出有效的起始小节');
+     await host.call('ai-seek-measure',{measure:from});
+     await host.call('ai-play-score',{},60000);
+     if(Number.isInteger(to)&&to>=from){
+      // 播到结束小节自动停，避免学生听串到下一段。
+      const beatAt=m=>{const events=host.score()?.events||[];const e=events.find(x=>Number(x.measure)===m)||events.find(x=>Number(x.measure)>m);return e?Number(e.beat):null};
+      const endBeat=beatAt(to+1);
+      const bpm=Number(host.player()?.bpm)||80;
+      const fromBeat=beatAt(from)??0;
+      if(Number.isFinite(endBeat)&&endBeat>fromBeat){
+       const ms=(endBeat-fromBeat)/bpm*60000;
+       const token=(host.__playRangeToken=(host.__playRangeToken||0)+1);
+       setTimeout(()=>{if(host.__playRangeToken===token&&host.player()?.playing)host.call('ai-transport',{command:'pause'}).catch(()=>{})},Math.max(600,ms));
+      }
+     }
+     break;
+    }
     case 'pause':if(host.player()?.playing)await host.call('ai-transport',{command:'pause'});break;
     case 'stop':await host.call('ai-transport',{command:'stop'});break;
     case 'seek':{const measure=Number(action.measure);if(!Number.isInteger(measure)||measure<1)throw Error('请输入有效小节');await host.call('ai-seek-measure',{measure});break;}
@@ -34,8 +55,20 @@ export function activityMusicScript(channel){
 }
 function activityClient(channel){
  const requests=new Map();let sequence=0,state={parts:[]};
- const command=action=>new Promise((resolve,reject)=>{const requestId=++sequence,timer=setTimeout(()=>{requests.delete(requestId);reject(Error('工作区未响应，请确认曲谱已载入'))},65000);requests.set(requestId,{resolve,reject,timer});parent.postMessage({type:'classroom-music-request',channel,requestId,action},'*')});
- window.maic.music={command,play:()=>command({type:'play'}),pause:()=>command({type:'pause'}),stop:()=>command({type:'stop'}),seek:measure=>command({type:'seek',measure}),solo:ids=>command({type:'solo',ids:Array.isArray(ids)?ids:[ids]}),mix:()=>command({type:'mix'}),volume:(part,value)=>command({type:'volume',part,value}),mute:(part,muted=true)=>command({type:'mute',part,muted}),tempo:value=>command({type:'tempo',value}),getState:()=>state};
+ // 2026-12-14 实测踩到：提示词一直让模型写 `await window.maic.music.getState()`，
+ // 但 getState 原本返回同步对象 → 真机报 `getState(...).then is not a function`，
+ // 整个互动课件的加载流程就此断掉。这里返回一个"既是状态对象、又能 await"的 thenable，
+ // 两种写法（直接取 .parts / await 后取 .parts）都能用，且不改变原有字段访问。
+  const command=action=>new Promise((resolve,reject)=>{const requestId=++sequence,timer=setTimeout(()=>{requests.delete(requestId);reject(Error('工作区未响应，请确认曲谱已载入'))},65000);requests.set(requestId,{resolve,reject,timer});parent.postMessage({type:'classroom-music-request',channel,requestId,action},'*')});
+ // 2026-12-14 实测踩到两件事：
+ // ① 提示词一直让模型写 `await window.maic.music.getState()`，但 getState 原本返回同步对象，
+ //    真机报 `getState(...).then is not a function`，互动课件加载流程就此断掉。
+ // ② 给状态对象硬挂一个 `then` 让它"看起来像 Promise"是错的：`await`/`Promise.resolve`
+ //    读到的 `then` 若又 resolve 回同一个带 then 的对象，就会无限递归、页面直接卡死。
+ // → 正解：getState 返回一个"真 Promise，但把状态字段同步摊在上面"的对象。
+ //   直接取 .parts 立即可用；await 之后拿到的还是同一个对象。两条路都通，且不递归。
+ const stateView=()=>{const view=Promise.resolve(state);for(const key of Object.keys(state)){try{Object.defineProperty(view,key,{get:()=>state[key],enumerable:true,configurable:true})}catch{}}return view};
+ window.maic.music={command,play:(from,to)=>{const a=Number(from),b=Number(to);if(Number.isFinite(a)&&a>0)return command({type:'play-range',from:a,to:Number.isFinite(b)&&b>=a?b:undefined});return command({type:'play'})},pause:()=>command({type:'pause'}),stop:()=>command({type:'stop'}),seek:measure=>command({type:'seek',measure}),solo:ids=>command({type:'solo',ids:Array.isArray(ids)?ids:[ids]}),mix:()=>command({type:'mix'}),volume:(part,value)=>command({type:'volume',part,value}),mute:(part,muted=true)=>command({type:'mute',part,muted}),tempo:value=>command({type:'tempo',value}),getState:()=>stateView()};
  let bar,tracks,output,play,signature='';const bindings=[];
  function render(){if(!bar)return;for(const {select}of bindings){const key=JSON.stringify(state.parts.map(p=>p.id));if(select.dataset.key!==key){const prior=select.value;select.replaceChildren(new Option('选择工作区音轨',''),...state.parts.map(p=>new Option(p.name,p.id)));select.value=prior;select.dataset.key=key;}}play.textContent=state.playing?'暂停':'播放';output.textContent=(state.title||'当前作品')+'　'+state.bpm+' BPM';const next=JSON.stringify(state.parts.map(p=>[p.id,p.name]));if(next!==signature){signature=next;tracks.replaceChildren();for(const part of state.parts){const row=document.createElement('div'),name=document.createElement('span'),solo=document.createElement('button'),mute=document.createElement('button'),volume=document.createElement('input');name.textContent=part.name;solo.textContent='独奏';mute.textContent='静音';volume.type='range';volume.min=0;volume.max=1;volume.step=.01;volume.setAttribute('aria-label',part.name+'音量');row.dataset.part=part.id;row.append(name,solo,mute,volume);solo.onclick=()=>run({type:'solo',part:part.id});mute.onclick=()=>run({type:'mute',part:part.id,muted:!!state.parts.find(p=>p.id===part.id)?.enabled});volume.onchange=()=>run({type:'volume',part:part.id,value:Number(volume.value)});tracks.append(row)}}for(const row of tracks.children){const part=state.parts.find(p=>p.id===row.dataset.part);row.querySelector('input').value=part.volume;row.querySelectorAll('button')[1].setAttribute('aria-pressed',String(!part.enabled))}}
  async function run(action){try{await command(action);output.removeAttribute('role')}catch(e){output.textContent=e.message;output.setAttribute('role','alert')}}

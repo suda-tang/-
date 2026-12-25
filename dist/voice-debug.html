@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>语音陪练日志</title>
+<style>
+  :root { --accent: #874357; }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 28px 22px 60px; background: #fbf8fa; color: #3b2b31;
+         font: 14px/1.6 "Microsoft YaHei", "PingFang SC", system-ui, sans-serif; }
+  h1 { font-size: 18px; margin: 0 0 4px; color: var(--accent); }
+  p.hint { margin: 0 0 18px; color: #7a6a71; font-size: 12.5px; }
+  .bar { display: flex; gap: 10px; margin-bottom: 16px; }
+  button { border: 1px solid #87435728; background: #fff; color: var(--accent);
+           border-radius: 10px; padding: 7px 14px; font-size: 13px; cursor: pointer; }
+  button:hover { background: #87435710; }
+  .item { background: #fff; border: 1px solid #8743571f; border-radius: 14px;
+          padding: 12px 14px; margin-bottom: 10px; }
+  .item header { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .item strong { font-size: 13.5px; }
+  .meta { font-size: 12px; color: #7a6a71; }
+  pre { background: #f7f2f4; border-radius: 10px; padding: 10px; overflow: auto;
+        max-height: 260px; font-size: 12px; margin: 10px 0 0; }
+  .empty { color: #8b7c83; padding: 30px 0; text-align: center; }
+</style>
+</head>
+<body>
+  <h1>语音陪练 · 通话日志</h1>
+  <p class="hint">每次挂断后自动保存在本机浏览器里（最近 20 通）。录音请在语音面板挂断后点「老师录音 / 我的声音」下载。</p>
+  <div class="bar">
+    <button id="export-all">导出全部日志</button>
+    <button id="clear-all">清空</button>
+    <button id="reload">刷新</button>
+  </div>
+  <div id="list"></div>
+<script>
+  const KEY = "piano.voice.logs";
+  const read = () => {
+    try { return JSON.parse(localStorage.getItem(KEY) || "[]"); } catch { return []; }
+  };
+  const render = () => {
+    const list = document.getElementById("list");
+    const items = read();
+    if (!items.length) {
+      list.innerHTML = '<div class="empty">还没有记录。先用一次语音陪练，挂断后回到这里刷新。</div>';
+      return;
+    }
+    list.innerHTML = "";
+    items.forEach((item, index) => {
+      const box = document.createElement("div");
+      box.className = "item";
+      const events = item.events || [];
+      const head = document.createElement("header");
+      const left = document.createElement("div");
+      const title = document.createElement("strong");
+      title.textContent = "第 " + (items.length - index) + " 通 · " + (item.at || "");
+      const meta = document.createElement("div");
+      meta.className = "meta";
+      const debug = item.debug || {};
+      meta.textContent = "已发送 " + (debug.sent ?? "-") + " 帧 · 已播放 " + (debug.played ?? "-") +
+                         " 片 · 音频 " + (debug.audio ?? "-") + " · 事件 " + events.length + " 条";
+      left.append(title, meta);
+      const toggle = document.createElement("button");
+      toggle.textContent = "展开";
+      head.append(left, toggle);
+      const pre = document.createElement("pre");
+      pre.hidden = true;
+      pre.textContent = JSON.stringify(item, null, 2);
+      toggle.onclick = () => {
+        pre.hidden = !pre.hidden;
+        toggle.textContent = pre.hidden ? "展开" : "收起";
+      };
+      box.append(head, pre);
+      list.append(box);
+    });
+  };
+  document.getElementById("reload").onclick = render;
+  document.getElementById("clear-all").onclick = () => {
+    if (confirm("清空本机保存的全部通话日志？")) {
+      localStorage.removeItem(KEY);
+      render();
+    }
+  };
+  document.getElementById("export-all").onclick = () => {
+    const blob = new Blob([JSON.stringify(read(), null, 2)], { type: "application/json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "voice-logs-" + new Date().toISOString().slice(0, 19).replace(/[:.]/g, "-") + ".json";
+    a.click();
+  };
+  render();
+</script>
+</body>
+</html>

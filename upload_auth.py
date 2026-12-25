@@ -14,6 +14,7 @@ def authorized(handler):
         jar=SimpleCookie(handler.headers.get('Cookie',''))
         value=jar[COOKIE].value if COOKIE in jar else ''
     except CookieError:return False
+    if value.startswith('v1.'):return _valid(value)
     with LOCK:return SESSIONS.get(value,0)>time.time()
 
 def handle(handler):
@@ -29,7 +30,7 @@ def handle(handler):
         password=data.get('password')
         if not isinstance(password,str) or not hmac.compare_digest(password.encode(),PASSWORD.encode()):
             return handler.json_response({'error':'密码不正确，请重新输入'},401)
-        session=secrets.token_urlsafe(32)
+        session=_issue()
         with LOCK:
             now=time.time()
             for old in list(SESSIONS):
@@ -46,3 +47,26 @@ def handle(handler):
     except (ValueError,TypeError):
         handler.close_connection=True
         return handler.json_response({'error':'请求无效'},400)
+
+from pathlib import Path
+def _key():
+    try:
+        k=Path('D:/PianoHA/ops/backups/release17/session19.bin').read_bytes()
+        if len(k)==32:return hmac.digest(k,b'piano-upload-v1\0'+PASSWORD.encode(),'sha256')
+    except OSError:pass
+    return None
+
+def _issue():
+    k=_key()
+    if k is None:return secrets.token_urlsafe(32)
+    b='v1.'+str(int(time.time()))+'.'+secrets.token_urlsafe(32)
+    return b+'.'+hmac.digest(k,b.encode(),'sha256').hex()
+
+def _valid(value):
+    if not isinstance(value,str) or not value.isascii() or len(value)>160:return False
+    try:
+        v,t,n,tag=value.split('.')
+        if v!='v1' or not t.isdecimal() or not 0<=time.time()-int(t)<TTL:return False
+        k=_key()
+        return k is not None and hmac.compare_digest(tag,hmac.digest(k,(v+'.'+t+'.'+n).encode(),'sha256').hex())
+    except (ValueError,OverflowError):return False

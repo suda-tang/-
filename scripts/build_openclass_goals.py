@@ -31,7 +31,7 @@ import urllib.request
 from build_classroom_goals import (
     as_int, evidence_lines, tags_for, title_of, pick, GUARD, THEMES,
     ROLES, PRODUCTS, STAGES, DURATIONS, OPENERS, FALLBACK_TAGS, stage_for_score,
-    duration_for_stage,
+    duration_for_stage, era_for, FLIP,
 )
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -46,7 +46,9 @@ def get(url, timeout=90):
         return json.loads(r.read().decode('utf-8'))
 
 
-OPENCLASS_GUARD = ('公开课前须先确认：历史背景、作者信息与作品标题之外的史实须核验，查不到就标为未知；'
+OPENCLASS_GUARD = ('公开课要经得起评委看三件事：有没有把作品放回它的时代、'
+                   '有没有让学生真的动起来、有没有可观测的学习证据；'
+                   '具体年份、人物生卒、作品编号若不能确认，写成"约"或标注"待核"，不得编造；'
                    '谱面未标注的调性、曲式与和声结论只能写成推测；'
                    '不要把鉴赏课上成单纯的演奏训练，也不要把小组探究写成教师独白。')
 
@@ -86,6 +88,17 @@ def build_openclass_goal(score_id, p, fallback_title, salt=0):
     duration = duration_for_stage(stage_key, seed)
     opener = pick(OPENERS, seed + '|opener')
 
+    # 2026-12-04：与 classroom 同步补三层。公开课尤其需要"史脉"，
+    # 因为评委看的第一件事就是这节课有没有把作品放回它的时代。
+    era = era_for(title, p)
+    chain = era['unit_chain']
+    h = int(hashlib.sha256(seed.encode('utf-8')).hexdigest()[:16], 16)
+    k = h % len(chain)
+    lesson_no = k + 1
+    before = ('「' + chain[k - 1] + '」') if k > 0 else '无（本课是单元起始课）'
+    after = ('「' + chain[k + 1] + '」') if k + 1 < len(chain) else '单元总结与展演'
+    flip = FLIP.get(stage_key, FLIP['junior'])
+
     # 2026-12-03：谱面数字只留给教师备课核验，绝不进 goal 正文（同 classroom 脚本）。
     facts_text = '；'.join(facts)
     driving = ('请把核心问题「%s？」落到一个真实情境里——例如向校内外观众公开展示、'
@@ -95,27 +108,41 @@ def build_openclass_goal(score_id, p, fallback_title, salt=0):
     goal = (
         '为《%s》设计一节 %d 分钟的%s音乐公开课（项目式学习 PBL），学生是%s，课堂身份是%s。'
         '%s'
-        '本课的真实驱动情境是：%s'
-        '先完整聆听本曲录音，把听到的变化、情绪与想象记下来，再用本曲真实的音乐片段去核对你自己的判断。'
-        '围绕这个真实问题，按以下项目式路径展开：①以「%s」作为小组协作探究的主线；'
-        '②%s'
-        '③课堂最终产出是%s（须是可公开展示、可被同伴评价的具体成果，而非一张纸）。'
-        '评价重点：%s。请在每个环节都写明：可观测的学习目标与成功标准、嵌入式形成性评价、'
+        '本课是大单元《%s》的第 %d 课时（共 %d 课时），单元大概念是「%s」。'
+        '【单元位置】单元总问题：「%s？」本课承担：%s。前一课时：%s；后一课时：%s。'
+        '【史脉与文化理解】%s（%s）：%s 同一时期的中国：%s 中西对照：%s 本课的文化理解落点是：%s'
+        '【翻转课堂（公开课版）】课前：%s 课中：先用 5 分钟处理课前任务单里的典型问题（不是重讲一遍），'
+        '再进入项目探究。课后：%s'
+        '【项目主线】本课的真实驱动情境是：%s'
+        '围绕这个真实问题，按以下项目式路径展开：①各组认领一个子问题，先说清楚本组要产出什么；'
+        '②按这条路径展开探究：%s'
+        '③%s'
+        '④课堂最终产出是%s（须是可公开展示、可被同伴评价的具体成果，而非一张纸）。'
+        '评价重点：%s；同时要看学生能否把作品放回它的时代，说清"它为什么是这个样子"。'
+        '请在每个环节都写明：可观测的学习目标与成功标准、嵌入式形成性评价、'
         '板书设计、逐字讲稿；板书、课件与讲稿三者须一致。'
         '%s'
         '请据此安排完整聆听、小组协作、公开展示与反思。'
-        '【给模型写逐字稿的硬约束】面向学生只讲听到的音乐、情绪、画面与音乐意义，用学生听得懂的话；'
+        '【给模型写逐字稿的硬约束】面向学生要讲三样东西：听到的音乐、它诞生的时代、'
+        '以及这两者为什么对得上；讲史实要落到可核对的点（时代、场合、体裁、同时期的中国），'
+        '不确定就明说"这一点待核"，绝不编造。'
         '严禁把小节号、音符数、速度值、MIDI音域、声部编号等技术数字写进任何教师或学生逐字稿。'
         '【教师备课核验数据，仅备查，不进逐字稿】%s'
         '本节须达到可对外观摩的公开课水准。'
         % (title, duration, stage_word, level, role,
-           opener, driving,
+           opener,
+           era['unit_title'], lesson_no, len(chain), era['unit_idea'],
+           era['unit_q'], era['unit_slice'], before, after,
+           era['name'], era['span'], era['west'], era['cn'], era['bridge'], era['culture'],
+           flip['pre'], flip['post'],
+           driving,
            theme['chain'], showcase, product,
            theme['assess'], OPENCLASS_GUARD, facts_text)
     )
-    return goal[:2800], dict(theme=theme['name'], role=role, product=product,
+    return goal[:3800], dict(theme=theme['name'], role=role, product=product,
                              schoolStage=stage_key, level=level,
                              duration=duration,
+                             era=era['name'], unit=era['unit_title'],
                              features=['slides', 'pbl', 'interactive'])
 
 

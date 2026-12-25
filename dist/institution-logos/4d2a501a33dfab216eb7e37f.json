@@ -1,0 +1,1 @@
+{"status": "unavailable", "institution": "中国石油大学(华东)", "message": "未找到能核对院校名称的可访问官网", "attemptedPages": ["http://xxgk.upc.edu.cn/", "https://zhaosheng.upc.edu.cn/f"], "diagnostics": ["http://xxgk.upc.edu.cn/: 页面名称不符", "https://zhaosheng.upc.edu.cn/f: 页面名称不符"], "retryAfter": 1797037691.8498344, "schema": 7, "registryRevision": "c0d17aad6907bb0f"}

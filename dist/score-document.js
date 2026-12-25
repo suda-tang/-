@@ -9,7 +9,11 @@
 let cachedXml = null, cachedDoc = null;
 
 export function rememberScoreDocument(xml, doc) {
-  if (xml && doc) { cachedXml = xml; cachedDoc = doc; }
+  if (xml && doc) {
+    cachedXml = xml; cachedDoc = doc;
+    // 给语音陪练读「当前打开的谱子」用（只读，不改这份 DOM）
+    try { window.__scoreSource = { xml, doc }; } catch {}
+  }
 }
 
 export function scoreDocument(xml) {
@@ -17,5 +21,6 @@ export function scoreDocument(xml) {
   if (cachedXml === xml && cachedDoc) return cachedDoc;
   const doc = new DOMParser().parseFromString(xml, 'application/xml');
   cachedXml = xml; cachedDoc = doc;
+  try { window.__scoreSource = { xml, doc }; } catch {}
   return doc;
 }

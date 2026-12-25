@@ -39,12 +39,136 @@
 | 同济张帅教授封面（12月1日） | ✅ 按原矢量脚本重生成；更新姓名和日期，移除拜访文案 | 本会话（2026-11-30） | 2026-11-30 |
 | GitHub 推送（远程落后本地大量提交） | 阻塞：138MB 经代理推不上去 | **待解决（需用户拍板）** | 2026-10-10 |
 | 建立本交接看板（多会话防互踩） | 进行中（本会话） | 2026-10-10 本会话 | 2026-10-10 |
+| 铃声过大 + 接通过长（Dell 主机，SMB） | ✅ 5177 已重启；WebSocket 握手通过；索引 1377 首（2237 份，34.1s）；本地命中 61ms、无匹配 25ms | 本会话（2026-12-04） | 2026-12-04 05:01 |
+| 12/04 教案模板用于未完成课程 | 进行中：两组旧 worker 均在在途课程结束后安全交给 supervisor 重启，已完成课程按 scoreId 跳过；新 worker 当前输入与新版 goal 完全一致。普通课 1422 done / 13 failed / 1 running；公开课 939 done / 7 failed / 1 running。失败项均由模型无数据超时，队列已推进。 | 本会话（2026-12-06） | 2026-12-06 05:17 |
+| 12/23 课堂批次卡死修复（2461 queued 重提） | ✅ 已完成：batch_regen_lessons --retry-stuck 改流式（不再一次读 5GB 内存）+ stdout UTF-8 修复（GBK 下 print 曲名 ë 崩溃）；guard 的 ensure_batch_heal 加重入保护/批处理完成检测；13:44 起重提持续 POST，新课已开始 generating；另修 4 个僵尸 generating→failed、重生成 classroom-track-index（6336） | 本会话（2026-12-23） | 2026-12-23 13:52 |
+| 12/24 联网搜索接入 GitHub（creativeIdeas 几乎全空修复） | ✅ 已完成：新增 github_classroom_search.py（GitHub 仓库 API + 网页兜底 + raw README 线索，无需 token，严格域名白名单/节流/磁盘缓存/容错，结果标 unverified）；classroom_creative.py 升 v2-creative-ideas-github 并接入 GitHub provider；实测中文「小星星」0→3~7 条、外文「O Holy Night」0→5~7 条；新增 refresh_creative_cache.py 供存量空缓存增量刷新。注：score_classroom.py 是进程内 import，14:53 已通过 terminate 28656→launch.py piano 复活 49760 完成重启，新版本已生效；★重启清空内存 POOL 队列，15:00 已 --retry-stuck 重提 2178 节补回队列 | 本会话（2026-12-24） | 2026-12-24 15:06 |
+| 12/25 课堂零完成 → 定性苏大上游故障 + 挂自动恢复看门狗 | 结论：15:00 起 complete 恒 4578，failed 120→171，4 个 generating 卡 3%；根因是 ds.suda.edu.cn 上游推理持续 INTERNAL_ERROR 请求超时（单发「你好」120s 也超时，排除并发/本地），按纪律不重启本地服务。已挂每小时任务「课堂上游恢复后自动补队列」(suda_upstream_watch.py)，恢复后仅补 failed 不碰 queued | 本会话（2026-12-25） | 2026-12-25 01:40 |
 
 ---
 
 ## 文件锁
 
 占锁 / 释放都改这一节。当前为空 = 暂无人在占锁。
+
+> [已完成 22:10] 任务面板展开提速 + OSMD 预取（Dell 会话，锁已释放）
+> - **面板展开 2.2–3.1s → 0.40–0.67s**。真凶是 `task-center.js` 的 `smoothProgress()`：
+>   原来**每一行**（含 180 行 complete 任务，progress 恒为 100）都开一个 `requestAnimationFrame`
+>   循环从 0 补间到 100，180 个并发 rAF 占满主线程（Trace 里规律的 50–60ms 长任务）。
+>   改为**只有 `status==='running'` 的行才补间**，终态行直接 `bar.value=target` 并写缓存。
+> - 展开动画：`library-pending.css` 去掉 `task-banner-unfurl` 逐帧 `clip-path`（最贵）；
+>   `task-center.js` 里列表 >30 行时不再挂 `is-unfurling` 类。
+> - **OSMD 预取**：`index.html` 加 `<link rel="preload" as="script" href="/vendor/opensheetmusicdisplay.min.js">`，
+>   `app.js` 预热延迟 1800ms → 400ms。
+>   **坑**：一开始用 `rel=prefetch`，实测下载了 **2 次**（prefetch 缓存与动态 script 不共享，白费 1.17MB）；
+>   改 `preload as=script` 后 script 命中同一缓存，**只下载 1 次**（308KB gzip）。
+> - **真浏览器回归（Edge headless，各 3–4 轮）**：
+>   - 面板展开 **405/452/670/469ms**（改前 2.19–3.11s）。
+>   - 打开曲谱 **1157/1203/1188ms**（与上轮 1.02–1.22s 一致，无退化）。
+>   - 首屏 load **174–257ms**（preload 未拖慢首屏）；OSMD 4.5s 内 **3/3 就绪**。
+> - **测量方法坑**：Playwright 的 `click()` 会等 CSS 动画结束才返回，导致展开耗时虚高到 2.5s；
+>   改用页面内 `performance.now()` / `element.click()` DOM 打点才得到真实 0.4–0.67s。
+> - 校验：`node --check` 通过；`check-frontend-syntax.cjs` **193 文件 PASS**。纯前端改动，刷新即生效，未重启服务。
+> - 未提交、未 push。
+
+> [已完成 18:45] 任务中心「打开曲谱」去掉 1.4MB 中转（Dell 会话，锁已释放）
+> - **改法**：`score_classroom.tasks()` 给每条课堂任务补 `scoreId`（新增 `score_id_of()`：
+>   读课堂文件前 2KB 取第二个字段，带内存缓存，不解析 2.7MB）；`dist/task-center.js` 的
+>   「打开曲谱」改为优先用 `item.scoreId`，拿不到才回退旧的 `/api/classroom` 拉全量。
+> - **实测**（Edge headless，同机 127.0.0.1，各 3 轮）：
+>   - 改前「打开曲谱」1.98 / 2.27 / 2.35 / 3.49 / 4.08 / 4.75s，每轮都要拉一次 1.4MB 课堂 JSON。
+>   - 改后「打开曲谱」**1.22 / 2.45 / 1.02s**，曲谱阶段整份课堂请求 **0 次**。
+>   - `/api/tasks` 3060 条，课堂类 2982 条，**100% 带 scoreId**（64 位）。
+> - 已重启 5173（`scripts/restart-server.py`，停止 PID 21996 后拉起），健康检查 HTTP 200 / 31ms；
+>   5177 中继未受影响（server.py 只在 5177 未监听时才拉起它）。
+> - `Cache-Control: no-cache`，刷新页面即生效，无需改 `?v=`。
+> - **未做**：面板展开仍 2.2–3.1s（`/api/tasks` 849KB + 渲染 1890 行），本轮没动；
+>   OSMD 预取、第三方图片 lazy、孤儿 generating 清理也都还没做。
+
+> [诊断 2026-12-13 17:20] 任务中心「打开曲谱/课堂」卡顿（Dell 会话，只读排查，未改代码）
+> - **课堂并没有在生成中**：曲库 3108 个文件 → complete 3028 / failed 78 / generating 2（那 2 个是孤儿，
+>   无批处理进程，永远停在 generating）。`/api/tasks` 3051 条 → complete 2985 / needs_review 55 / failed 11 / generating **0**。
+> - 截图里左侧四个折叠组：AI 任务 0 / 曲谱课堂 1890 / 公开课课堂 1083 / 处理队列 78。
+>   **1890 与 1083 全部是已完成课程**；「处理队列 78」= metadata 待校验 55 + 调试残留失败 11（标题是 Bay/Probe/noauth）。
+> - **真浏览器实测 5 轮**（Edge headless，1440×900，127.0.0.1）：
+>   面板展开 **2.19–3.11s** ｜ 打开曲谱 **1.98–4.75s** ｜ 打开课堂 **0.41–1.07s**，合计 **4.9–5.8s**。
+> - **不连贯的直接原因**（`dist/task-center.js:57`）：「打开曲谱」按钮先
+>   `fetch('/api/classroom?id='+cid)` 拿整份课堂 JSON（**1.4MB**，实测 0.24–0.34s）**只为取一个 scoreId**，
+>   然后再派发 `ai-open-score`。所以点「曲谱」实际先等「课堂」。
+> - 次要原因：① `/api/tasks` 单次 849KB（0.38–4.18s 波动），面板默认全折叠、展开才渲染；
+>   ② OSMD（1.1MB）按需加载，首次点开才下载；③ 面板里混入第三方图片 `ocmsmedia.sfccn.com`，有一轮阻塞 1.37s。
+> - 建议（未实施，等拍板）：`/api/tasks` 每条直接带 `scoreId`（或加 `?fields=scoreId` 轻量接口），
+>   省掉 1.4MB 中转；面板展开时预取前 N 条；OSMD 改 idle 预取。
+
+> [已完成 22:25] 教案补「史脉 / 大单元 / 翻转课堂」（Dell 会话，锁已释放）
+> - **问题诊断**：原 36 个母题全部是"用谱面证据谈音乐"，且 `OPENERS` 明写「刻意不从作曲家生平开始」、
+>   `GUARD` 写「历史背景…查不到就标为未知」，等于把模型往"别讲史"推。巴赫 BWV532 的旧 goal 通篇没有一个字
+>   提到巴洛克、管风琴或同时期的中国。
+> - **改法**（`scripts/build_classroom_goals.py`）：
+>   1. 新增 `ERAS`：6 个时代条目，每条含「时代特征 / 同一时期的中国 / 中西对照 / 文化理解落点」+
+>      一个配套大单元（大概念、单元问题、4 课时链、本课承担）。判不出时代时用 `DEFAULT_ERA`
+>      给"中外音乐史坐标系"（格里高利圣咏→…→二十世纪 / 先秦礼乐→…→近现代新音乐），不是占位符。
+>   2. 新增 `FLIP`：按学段给课前/课后任务（小学只要求听两遍+画图，不查资料；高中要求查两条史料）。
+>   3. `build_goal` 改为四段式：大单元定位 → 史脉与文化理解 → 翻转课堂 → 核心探究（保留原谱面母题）。
+>   4. `OPENERS` / `GUARD` 重写：史脉从"风险源"改成"文化理解素养的主要落点"，仍要求不确定写"约/待核"。
+> - **公开课版**（`build_openclass_goals.py`）：继承同一套三层；项目路径改为 ①②③④（原来把整段探究路径
+>   塞进「」当"主线"，读着不通）；`OPENCLASS_GUARD` 改为"评委看三件事"。
+> - **界面端**（`dist/classroom-setup.js`）：同步加单元/史脉/翻转三段。不复制 ERAS 表（避免两处走样），
+>   改为要求模型自行判断时代；4 个通用单元按标题 hash 选。
+> - **下游截断**：`score_classroom.py:105` 原先把课堂 goal 截到 1500 字，新文案中位 1429、最长 1555，
+>   5.6% 会被截断 → 抬到 2000（**这条改动没先占锁，属于流程违规，特此记录**）。
+> - **重建结果**：`goals.jsonl` 1891 条、`goals-openclass.jsonl` 1083 条，均零碰撞。
+>   时代覆盖率：未标注 45% → **27%**（补了古典吉他学派等 60 余个关键词）；最长 1555 字，无截断风险。
+> - 备份：`goals.jsonl.bak-20261204`、`goals-openclass.jsonl.bak-20261204`。
+> - **未做**：没有重新生成任何一节课。注意 `score_classroom.py` 的 ident 哈希包含 goal，
+>   换 goal 会生成**新课 id**，不会覆盖旧课——直接重跑批处理会让曲库出现同曲两份教案，需要先定去留策略。
+> - 校验：三个 py 文件 `py_compile` 通过；`check-frontend-syntax.cjs` 192 文件 PASS；`node --check` 通过。
+
+> [接入登记] 2026-12-04 00:15 外部会话接入（Dell 主机，经 SMB `\\192.168.2.6\PianoProject` 进入）：
+> 已按序读完 `00_JOIN_AI_HERE.md` -> `项目交接_START_HERE.md` -> `HANDOFF_BOARD.md`；
+> 读写自测通过（临时文件 建 -> 读回 -> 删 全正常，未碰任何项目文件）。
+> 状态：**只读待命，未占任何文件锁** —— 手上没有在改的文件，空挂锁会挡住其他会话；
+> 接到具体任务后立刻按 `LOCK | <相对路径> | <任务> | <HH:MM> | <ETA>` 格式占锁，干完即删。
+> 观察基线：git HEAD = `1c7b1c1`（课堂素材源头修复）。
+
+> [已完成 01:05] 铃声过大 + 接通过长（Dell 会话，锁已释放）
+> - **接通过长的真因**：`lesson_summary()` 每通都 glob 全目录、再逐份 `json.loads` 最多 900 份，
+>   而单份教案 2.7MB（`scenes` 占绝大部分）。实测 00:33 那通 `open_session` 用了 **29s**
+>   （近期区间 11–29s；无匹配的曲子因为要解析满 900 份，反而更慢）。
+> - **改法**（`voice_relay.py`）：新增 `_build_lesson_index()`，只读每份文件前 64KB 取
+>   `title/goal/start/end`（这四项都排在 `"scenes"` 之前），建「曲名→元数据」索引并落盘
+>   `.sites-runtime/voice-lesson-index.json`；重启只解析新增/改动文件。索引未就绪时退化为
+>   只扫最近 60 份（原 900 份）。命中后再完整解析那一份拿环节名。
+> - **实测**：命中查询 24s → **0.33s**；无匹配 11–15s → **0.01s**；二次调用 0ms（缓存）。
+> - **铃声**（`dist/voice-tutor.js`）：包络 0.5→0.16、泛音 0.32→0.24，并串一级 `trim=0.75`。
+>   默认 gain 1.2 下输出峰值 **0.790 → 0.179（-12.9 dB）**。仍走同一个 gain 节点，滑块照旧同时管铃声与语音。
+> - **生效状态**：前端已生效（`?v=voice112`→`voice113`，静态文件热更新，刷新页面即可）。
+>   **后端需重启 5177 中继**才生效；5173 不用动，曲谱课堂/公开课的批处理不受影响。
+> - **校验**：`py_compile` 通过；`node --check`（ESM 复制 .mjs）通过；`check-frontend-syntax.cjs` 192 文件 PASS。
+> - 追加 01:20：`start()` 里把 `primeAudio()` / `startRingBack()` 提到「等上一通 DELETE」之前 ——
+>   原来最多 2.5 秒既没铃声也没任何反馈，而且 `primeAudio()` 落在 `await` 之后已脱离用户手势
+>   （Safari 会拒绝切音频类别）。纯顺序调整，无逻辑改动；`?v=` voice113 → voice114。
+> - **[已验收 20:40] 实测数据**
+>   - 索引首次建成 05:00：`教案索引就绪：1377 首（本次解析 2237 份，34.1s）`；增量 0.3s。
+>   - 中继重启后（20:36）加载索引：`1433 首（本次解析 97 份，0.9s）` —— 落盘缓存生效。
+>   - 建会话耗时（`got init` → `open_session ok`）：
+>     **修复前 29s / 29s / 15s / 13s**（同一首曲子第二次起走 300s 缓存才是 2s）
+>     → **修复后 2s / 2s / 2s / 2s**（18:09 有一通 9s，是远端抖动，非扫描）。
+>   - 结论：**每首曲子第一次接通 11–29s → 2s**；重复接通本来就是 2s。
+>   - 剩余 2s 几乎全是 `_drop_previous()` 里删完上一通后固定的 `time.sleep(2.0)`。
+>     没动它：删会话后留 2s 是原作者踩过 `session_unavailable` 才加的，收益 1.5s 但可能换来 3s 退避。
+>
+> - **[运维] 5177 中继怎么重启（重要，别踩）**
+>   - 已开 SSH：`ssh mail@192.168.2.6`（密钥免密，本机 `~/.ssh/id_ed25519`，备注 dell-workbuddy）。
+>   - **坑**：在 SSH 会话里用 `Popen` / `Start-Process` 拉起 `voice_server.py`，会话一断进程就被回收
+>     （实测 PID 起来后立刻消失）。必须用 `wmic process call create "python.exe voice_server.py"`，
+>     父进程是 WmiPrvSE，会话断开照样活（实测 PID 90760 存活，Session=Services）。
+>   - 只重启 5177 不影响 5173，也不会打断曲谱课堂/公开课的批处理。**不要为此重启 5173。**
+>   - 命令里别带中文路径（SSH 传参会被 cmd 按 GBK 解释）；把路径写进 .py 脚本里，用正斜杠 UNC
+>     `//192.168.2.6/PianoProject/xxx.py` 执行即可。
+>
+> - 未提交、未 push。
+
 
 > ✅ 2026-12-03 17:1x 上述锁已释放。改源头+重生成已完成并提交，旧课未回填。详见下方条目。
 

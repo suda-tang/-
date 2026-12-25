@@ -6,9 +6,11 @@ const programs={0:'salamander',4:'electric_piano_1',8:'celesta',16:'church_organ
 export function applyArrangement(score,data){
  const accompanimentCount=data.tracks.filter(t=>!t.drums&&t.name!=='Piano').length;
  const doc=new DOMParser().parseFromString(data.xml,'application/xml');const parts=[...doc.querySelectorAll('score-partwise > part')];
- const definitions=[...doc.querySelectorAll('score-part')];const byPart=new Map();
- for(const part of parts){const definition=definitions.find(d=>d.id===part.id);const name=definition?.querySelector('part-name')?.textContent;const program=Number(definition?.querySelector('midi-program')?.textContent||1)-1;const percussion=!!part.querySelector('unpitched');const candidates=data.tracks.filter(t=>!!t.drums===percussion);const track=candidates.find(t=>t.name===name)||candidates.find(t=>t.program===program);byPart.set(part.id,track);}
- for(const e of score.events)for(const n of e.notes){const track=byPart.get(n.part);if(!track)continue;n.instrument=track.drums?'drums':programs[track.program]||'salamander';const match=track.notes.filter(x=>x.midi===n.midi&&Math.abs(x.beat-e.beat)<.2).sort((a,b)=>Math.abs(a.beat-e.beat)-Math.abs(b.beat-e.beat))[0];if(match){n.generatedVelocity=match.velocity;n.generatedDelay=Math.max(-.03,Math.min(.12,match.beat-e.beat));}n.gainScale=track.drums?.7:track.program===0?1:.8;}
+ const definitions=[...doc.querySelectorAll('score-part')];const byPart=new Map(),used=new Set(),buckets=new Map();
+ for(const part of parts){const definition=definitions.find(d=>d.id===part.id);const name=definition?.querySelector('part-name')?.textContent;const program=Number(definition?.querySelector('midi-program')?.textContent||1)-1;const percussion=!!part.querySelector('unpitched');const candidates=data.tracks.filter(t=>!!t.drums===percussion);const free=candidates.filter(t=>!used.has(t));const track=free.find(t=>t.name===name&&t.program===program)||free.find(t=>t.name===name)||free.find(t=>t.program===program)||candidates.find(t=>t.name===name)||candidates.find(t=>t.program===program);
+ if(track){used.add(track);const pitches=new Map();for(const n of track.notes){if(!pitches.has(n.midi))pitches.set(n.midi,[]);pitches.get(n.midi).push(n)}buckets.set(track,pitches)}
+ byPart.set(part.id,track);}
+ for(const e of score.events)for(const n of e.notes){const track=byPart.get(n.part);if(!track)continue;n.instrument=track.drums?'drums':programs[track.program]||'salamander';const match=(buckets.get(track).get(n.midi)||[]).filter(x=>Math.abs(x.beat-e.beat)<.2).sort((a,b)=>Math.abs(a.beat-e.beat)-Math.abs(b.beat-e.beat))[0];if(match){if(Number.isFinite(match.velocity))n.generatedVelocity=Math.min(1,Math.max(.02,match.velocity>1?match.velocity/127:match.velocity));n.generatedDelay=Math.max(-.03,Math.min(.12,match.beat-e.beat));}n.gainScale=track.drums?.7:track.program===0?1:.8;}
  for(const e of score.events)for(const n of e.notes)if(n.instrument&&n.instrument!=='salamander'&&n.instrument!=='drums')n.gainScale=.48/Math.sqrt(Math.max(1,accompanimentCount));
  score.generated=true;score.arrangementKey=data.key;return score;
 }
@@ -20,6 +22,35 @@ export function initArrangements({getScore,request,message,open}){
  const custom=panel.querySelector('.custom-programs'),presets=panel.querySelector('.arrangement-presets'),saved=panel.querySelector('.saved-arrangements');
  select.onchange=()=>{custom.hidden=select.value!=='custom';};let remote=[],signature='';
  const names=ARRANGEMENT_NAMES;
+ const advise=document.createElement('button'),note33=document.createElement('div')
+ advise.type='button';advise.textContent='推荐配器';advise.className='preset-choice';advise.style.cssText='width:100%;margin:8px 0;min-height:42px;border-radius:18px'
+ note33.role='status';note33.style.cssText='font-size:13px;line-height:1.6;margin-bottom:8px'
+ presets.before(advise,note33)
+ advise.onclick=async()=>{
+  const current=getScore()
+  if(!current?.events?.length){note33.textContent='请先打开曲谱';return}
+  const inputs=[...custom.querySelectorAll('input')],choices=inputs.map(n=>[+n.value,n.parentElement.textContent])
+  const meta={title:String(current.title||'').slice(0,100),tempo:current.tempo,low:127,high:0,polyphony:0}
+  for(const event of current.events){meta.polyphony=Math.max(meta.polyphony,event.notes.length);for(const n of event.notes){if(!Number.isFinite(n.midi))continue;meta.low=Math.min(meta.low,n.midi);meta.high=Math.max(meta.high,n.midi)}}
+  advise.disabled=true;advise.textContent="配器中…";note33.textContent=''
+  const snapshot=()=>JSON.stringify([select.value,inputs.map(i=>i.checked),panel.querySelector('#generation-drums').checked])
+  const before=snapshot()
+  const build=panel.querySelector('#generate-arrangement')
+  let submitted=false
+  const protect=()=>{submitted=true}
+  build.addEventListener('click',protect,true)
+  try{
+   const ai=await import('./workspace-ai.js?v=studio33')
+   const proposal=await ai.suggestEnsemble33(meta,choices)
+   if(submitted||getScore()!==current||before!==snapshot()){note33.textContent='';return}
+   const ids=proposal?.programs
+   if(!Array.isArray(ids)||!ids.length||ids.length>8||!ids.every(v=>Number.isInteger(v)&&choices.some(c=>c[0]===v)))throw Error()
+   presets.querySelector('[data-style=custom]').click()
+   inputs.forEach(n=>n.checked=ids.includes(+n.value))
+   if(typeof proposal.drums==='boolean')panel.querySelector('#generation-drums').checked=proposal.drums
+   note33.textContent=''
+  }catch{note33.textContent='未能获取推荐，已保留原编制'}finally{build.removeEventListener('click',protect,true);advise.disabled=false;advise.textContent="推荐配器"}
+ }
  function choices(capabilities){
   for(const style of capabilities.styles){
    const option=document.createElement('option');option.value=style.id;option.textContent=style.name;select.append(option);

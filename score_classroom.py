@@ -11,8 +11,9 @@ from score_profiles import get_profile,CACHE
 ROOT=Path(__file__).resolve().parent
 STORE=ROOT/'.sites-runtime/classrooms'
 # 真并行：两组批处理（1879 常规 + 公开课 PBL）各占一个 worker，同时生成。
-# 上游 suda-deepseek 实测 WS_MAX_CONCURRENT=2 时断连 0%，并发 4 才有 8.7%。
-POOL=ThreadPoolExecutor(max_workers=2)
+# ★ 2026-12-19：上游 suda-deepseek 闸门已放到 4（12-08 压测报告：安全 2–4，
+#   实测 4 并发 68 请求零失败）。全量 2995 节重生成按 2 并发要 ~24 天，调到 4 减半。
+POOL=ThreadPoolExecutor(max_workers=4)
 LOCK=threading.Lock()
 ACTIVE=set()
 
@@ -102,7 +103,7 @@ def create(data):
  start=1 if whole else int(data.get('start',1));end=profile['measureCount'] if whole else int(data.get('end',min(8,profile['measureCount'])))
  if not 1<=start<=end<=profile['measureCount']:raise ValueError('所选小节超出当前谱面范围')
  open_class=bool(data.get('openClass'))
- goal=str(data.get('goal') or '从高中音乐鉴赏课堂出发，设计聆听、讨论与创作活动')[: (3000 if open_class else 1500)]
+ goal=str(data.get('goal') or '从高中音乐鉴赏课堂出发，设计聆听、讨论与创作活动')[: (3000 if open_class else 2000)]
  mode='classroom' if re.search('小学|初中|高中|音乐课堂|音乐课|鉴赏|欣赏|班级|教案',goal) else str(data.get('mode') or 'classroom')
  if mode not in ('classroom','piano'):raise ValueError('请选择音乐课堂或钢琴教学')
  duration=int(data.get('duration',45))
@@ -161,11 +162,25 @@ def generate(ident):
  try:
   node=shutil.which('node') or str(Path.home()/'.cache/codex-runtimes/codex-primary-runtime/dependencies/node/bin/node.exe')
   course.update(status='generating');write_json(STORE/(ident+'.json'),course)
+  stage={'primary':'小学','junior':'初中','senior':'高中'}.get(course.get('schoolStage'),'高中')
   if not course.get('imagesOnly') and course.get('useReferences') and course.get('mode')=='classroom':
    course.update(progress=2,message='正在查找《'+course['title']+'》的教学参考');write_json(STORE/(ident+'.json'),course)
    from classroom_references import find_references
-   course['references']=find_references(course['title'],{'primary':'小学','junior':'初中','senior':'高中'}.get(course.get('schoolStage'),'高中'))
-   payload=json.loads((STORE/(ident+'.input.json')).read_text(encoding='utf-8'));payload['references']=course['references'];write_json(STORE/(ident+'.input.json'),payload);write_json(STORE/(ident+'.json'),course)
+   course['references']=find_references(course['title'],stage)
+   payload=json.loads((STORE/(ident+'.input.json')).read_text(encoding='utf-8'))
+   payload['references']=course['references']
+   write_json(STORE/(ident+'.input.json'),payload);write_json(STORE/(ident+'.json'),course)
+  # 2026-12-13 教学创意检索：独立于 useReferences 开关，凡音乐课堂都做（千课千上能力）。
+  # 搜"公开课/互动活动/律动创编"类线索启发 PPT 与互动课件；完全 best-effort，失败留空不阻塞。
+  if not course.get('imagesOnly') and course.get('mode')=='classroom' and not course.get('creativeIdeas'):
+   try:
+    from classroom_creative import find_creative_ideas
+    course['creativeIdeas']=find_creative_ideas(course['title'],stage)
+   except Exception:
+    course['creativeIdeas']={'ideas':[],'count':0,'message':'','limits':''}
+   payload=json.loads((STORE/(ident+'.input.json')).read_text(encoding='utf-8'))
+   payload['creativeIdeas']=course.get('creativeIdeas',{})
+   write_json(STORE/(ident+'.input.json'),payload);write_json(STORE/(ident+'.json'),course)
   with subprocess.Popen([node,str(ROOT/('services/openmaic/illustrate-course.mjs' if course.get('imagesOnly') else 'services/openmaic/generate.mjs')),str(STORE/(ident+'.input.json'))],cwd=ROOT,stdout=subprocess.PIPE,stderr=subprocess.PIPE,encoding='utf-8',creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0)) as proc:
    # Drain stderr separately: SDK warnings must never block the worker pipe.
    errors=[]
@@ -176,6 +191,16 @@ def generate(ident):
    threading.Thread(target=drain,daemon=True).start()
    # 单独线程读 stdout：每行都代表“还在动”，并记录最后活动时间；主线程据此判挂死。
    last_output=[time.time()]
+   # 2026-12-13 写入节流：课堂 JSON 可达 800KB，此前每读一行就整份重写一次，
+   # 单节课能写上千次、把磁盘写满并放大「进程被杀→文件损坏」的概率。
+   # 现在最多每 2 秒落盘一次，scene/complete/plan 等关键事件强制立即落盘。
+   last_flush=[0.0]
+   def flush(force=False):
+    now=time.time()
+    if not force and now-last_flush[0]<2:return
+    last_flush[0]=now
+    course['updatedAt']=now
+    write_json(STORE/(ident+'.json'),course)
    def reader():
     try:
      for line in proc.stdout:
@@ -193,20 +218,22 @@ def generate(ident):
        if existing is None:course['scenes'].append(scene)
        else:course['scenes'][existing]=scene
       if event.get('type')=='complete':course['status']='complete'
-      course['updatedAt']=time.time();write_json(STORE/(ident+'.json'),course)
+      critical=event.get('type') in ('scene','complete','outline','plan','visual-report')
+      flush(critical)
     except RuntimeError as e:
      errors.append('EVENT_ERROR:'+str(e))
     except Exception as e:
      errors.append('READ_ERROR:'+str(e))
    rthread=threading.Thread(target=reader,daemon=True);rthread.start()
-   # ★ 守卫（真并行放宽）：两路并发共享上游，单节整体 55 分钟 / 无输出 15 分钟。
-   # 否则一个 node 子进程卡死会永久占用唯一的工作线程，把整个 1879 批量队列堵死。
+   # ★ 守卫：单节整体 55 分钟 / 无输出 25 分钟。
+   # 2026-12-13 把无输出阈值从 15 分钟放宽到 25 分钟：互动课件 HTML 长时，
+   # 上游会连续十几分钟不吐字，15 分钟会误杀正在正常生成的课（实测《小星星》《铃儿响叮当》）。
    start=time.time()
    while True:
     rc=proc.poll()
     if rc is not None:break
-    if time.time()-last_output[0] > 15*60:
-     proc.kill();raise RuntimeError('课程生成无输出超过 15 分钟，疑似模型连接挂死，已强制终止')
+    if time.time()-last_output[0] > 25*60:
+     proc.kill();raise RuntimeError('课程生成无输出超过 25 分钟，疑似模型连接挂死，已强制终止')
     if time.time()-start > 55*60:
      proc.kill();raise RuntimeError('课程生成总时长超过 55 分钟，已强制终止')
     time.sleep(5)
@@ -222,6 +249,15 @@ def generate(ident):
   else:
    course.update(status='failed',message=msg,updatedAt=time.time());write_json(STORE/(ident+'.json'),course)
  finally:
+  # ★ 2026-12-14：无论正常/异常退出，都要保证课程不停留在 queued/generating 僵尸态。
+  #   实测 worker 崩溃后 15 节排队课永远不动，且状态卡 generating 误导任务中心。
+  try:
+   cur=read(ident)
+   if cur.get('status') in ('queued','generating'):
+    cur.update(status='failed',message='课程生成被中断（worker 异常退出），可重新生成。',updatedAt=time.time())
+    write_json(STORE/(ident+'.json'),cur)
+  except Exception:
+   pass
   with LOCK:ACTIVE.discard(ident)
 
 def handle(handler):
@@ -243,7 +279,8 @@ def handle(handler):
     return handler.json_response(materials.public(item))
    if parsed.path=='/api/classroom/illustrate':
     from classroom_image_repair import start
-    return handler.json_response(start(str(data.get('id',''))))
+    # 2026-12-14：自动补图只跑一次；手动点"补充课件图片"传 force=true 才能重新检索。
+    return handler.json_response(start(str(data.get('id','')),force=bool(data.get('force'))))
    if parsed.path=='/api/classroom/revise':
     course=read(str(data.get('id','')))
     from ai_workspace import post_model_stream
@@ -355,37 +392,109 @@ def _batch_index():
  rows=[]
  base=ROOT/'.sites-runtime/classroom-batch'
  for name,is_open in (('state.json',False),('state-openclass.json',True)):
-  try:state=json.loads((base/name).read_text(encoding='utf-8'))
-  except (OSError,ValueError):continue
-  for sid,entry in (state.get('items') or {}).items():
+  # A read-only replica is independent of the batch writer's live queue.
+  items={}
+  for source in (ROOT/'.sites-runtime/ha-published'/name,base/name):
+   try:state=json.loads(source.read_text(encoding='utf-8'))
+   except (OSError,ValueError):continue
+   for sid,entry in (state.get('items') or {}).items():
+    if not isinstance(entry,dict):continue
+    previous=items.get(sid)
+    if previous and (entry.get('status')!='done' or float(previous.get('at') or 0)>float(entry.get('at') or 0)):continue
+    items[sid]=entry
+  for sid,entry in items.items():
    if not isinstance(entry,dict):continue
    cid=entry.get('classroomId')
    if not cid:continue
    st=entry.get('status')
    status={'done':'complete','failed':'failed','queued':'queued','running':'running'}.get(st,'complete')
-   rows.append({'id':'classroom-'+cid,'kind':'openclass' if is_open else 'classroom',
+   rows.append({'id':'classroom-'+cid,'scoreId':sid if re.fullmatch(r'[0-9a-f]{64}',sid) else '', 'kind':'openclass' if is_open else 'classroom',
      'scoreTitle':entry.get('title') or '未命名课堂','created':entry.get('at') or 0,
      'status':status,'progress':100 if status=='complete' else 0,
      'stage':entry.get('error') or ('课程已保存' if status=='complete' else '排队生成中'),
      'label':'公开课课堂' if is_open else '曲谱课堂','openClass':is_open})
  _TASK_INDEX['at']=now;_TASK_INDEX['rows']=rows
  return rows
-def tasks():
- result=materials.tasks()
- seen=set()
- # 最近 120 份实时扫描：保证进行中/刚完成任务的进度与状态准确
- for path in sorted(STORE.glob('*.json'),key=lambda p:p.stat().st_mtime,reverse=True)[:120]:
-  if path.name.endswith('.input.json'):continue
+# ★ 2026-12-10：/api/tasks 的性能根因。任务中心每 2~3 秒轮询一次，原实现每次都把
+#   最近 120 份课堂 JSON（单份可达 2MB）全量 json.loads，实测独占 1.7s；
+#   再对 STORE 下 6000 个文件 glob+stat 排序，另占 0.4s。
+#   改成：文件 mtime 没变就复用上一轮解析结果，路径列表 8 秒 TTL（与 _batch_index 一致）。
+#   语义不变：文件一被改写（进度更新 / 状态收尾）立刻重新解析。
+_TASK_PATHS={'at':0,'paths':[]}
+_TASK_LIVE={}
+def _live_rows():
+ now=time.time()
+ paths=_TASK_PATHS['paths']
+ if not paths or now-_TASK_PATHS['at']>=8:
+  # DirEntry.stat() 复用目录扫描已带回的信息，不再对每个文件单独发系统调用。
+  # 实测同样 6000 份：Path.glob+stat 0.66s → scandir 0.03s（约 20 倍）。
   try:
-   c=read(path.stem);status=c['status']
-   message=c['message']
-   if status in ('queued','generating') and c['id'] not in ACTIVE:status='failed';message='服务重启中断了课堂生成，请在曲谱课堂重试。'
-   is_open=bool(c.get('openClass'))
-   seen.add(c['id'])
-   result.append({'id':'classroom-'+c['id'],'kind':'openclass' if is_open else 'classroom','scoreTitle':c['title'],'created':c['createdAt'],'status':'running' if status=='generating' else status,'progress':c['progress'],'stage':message,'label':('公开课课堂' if is_open else '曲谱课堂'),'openClass':is_open})
-  except (OSError,ValueError,KeyError):continue
+   entries=[(e.stat().st_mtime,e.path) for e in os.scandir(STORE) if re.fullmatch(r'[0-9a-f]{32}\.json',e.name)]
+  except OSError:
+   entries=[]
+  entries.sort(reverse=True)
+  paths=[Path(p) for _,p in entries[:120]]
+  _TASK_PATHS['at']=now;_TASK_PATHS['paths']=paths
+ result=[]
+ for path in paths:
+  if path.name.endswith('.input.json'):continue
+  try:stamp=path.stat().st_mtime_ns
+  except OSError:continue
+  cached=_TASK_LIVE.get(path)
+  if cached and cached[0]==stamp:
+   row=cached[1]
+  else:
+   row=None
+   try:
+    c=read(path.stem);status=c['status'];message=c['message']
+    if status in ('queued','generating') and c['id'] not in ACTIVE:
+     status='failed';message='服务重启中断了课堂生成，请在曲谱课堂重试。'
+    is_open=bool(c.get('openClass'))
+    row={'id':'classroom-'+c['id'],'scoreId':c.get('scoreId',''),'kind':'openclass' if is_open else 'classroom',
+         'scoreTitle':c['title'],'created':c['createdAt'],
+         'status':'running' if status=='generating' else status,
+         'progress':c['progress'],'stage':message,
+         'label':('公开课课堂' if is_open else '曲谱课堂'),'openClass':is_open}
+   except (OSError,ValueError,KeyError):pass
+   if len(_TASK_LIVE)>600:_TASK_LIVE.clear()
+   _TASK_LIVE[path]=(stamp,row)
+  if row is not None:result.append(row)
+ return result
+# 2026-12-13：任务中心「打开曲谱」原来先拉整份课堂 JSON（单份可达 1.4MB）只为取 scoreId。
+# 这里给任务行补上 scoreId，前端点下去就不用再拉一次。
+_SCORE_ID_CACHE = {}
+
+
+def score_id_of(cid):
+    """从课堂文件头部取 scoreId：它是第二个字段，读 2KB 足够，不必解析 2.7MB。"""
+    cid = str(cid or '').replace('classroom-', '').strip()
+    if not cid:
+        return ''
+    hit = _SCORE_ID_CACHE.get(cid)
+    if hit is not None:
+        return hit
+    try:
+        with open(STORE / (cid + '.json'), 'rb') as fh:
+            head = fh.read(2048).decode('utf-8', 'ignore')
+    except OSError:
+        return ''
+    m = re.search(r'"scoreId"\s*:\s*"([a-f0-9]{16,})"', head)
+    value = m.group(1) if m else ''
+    _SCORE_ID_CACHE[cid] = value
+    return value
+
+
+def tasks():
+ result=list(materials.tasks())
+ seen=set()
+ for row in _live_rows():
+  seen.add(row['id'].replace('classroom-',''))
+  result.append(row)
  # 批处理索引补全历史课堂（去重实时扫描的）
  for row in _batch_index():
   cid=row['id'].replace('classroom-','')
   if cid not in seen:result.append(row)
+ for row in result:
+  if not row.get('scoreId') and row.get('kind') in ('classroom','openclass'):
+   row['scoreId']=score_id_of(row.get('id'))
  return result

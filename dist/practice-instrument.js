@@ -1,4 +1,4 @@
-import {uniquePartLabels} from './part-labels.js';
+import {uniquePartLabels} from './part-labels.js?v=studio30';
 // ★ 2026-10-10：以前每次调用都把整份 score.xml 重新 DOMParser 一遍，只为读声部名。
 //   大谱 XML 18MB、解析一次约 1.3 秒；而这个函数被 publishPractice() 调用，
 //   refresh()（练习刷新 / 播放 / 改速度都会触发）每次都会走到 —— 一次打开里反复解析，

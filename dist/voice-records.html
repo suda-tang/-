@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>语音陪练 · 通话记录</title>
+<style>
+  :root{--accent:#874357;--ink:#372b32;--mute:#8a7a84}
+  *{box-sizing:border-box}
+  body{margin:0;padding:28px 20px 64px;background:#fbf8fa;color:var(--ink);
+    font:14px/1.65 "Microsoft YaHei","PingFang SC",system-ui,sans-serif}
+  .wrap{max-width:900px;margin:0 auto}
+  h1{font-size:19px;margin:0 0 6px;color:var(--accent);letter-spacing:.02em}
+  .hint{margin:0 0 18px;color:var(--mute);font-size:12.5px}
+  .bar{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:16px}
+  button{border:1px solid #87435726;background:rgba(255,255,255,.72);color:var(--accent);
+    border-radius:11px;padding:7px 14px;font-size:13px;cursor:pointer;
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.9),0 3px 10px -5px rgba(70,34,52,.4);
+    transition:background .15s,transform .15s}
+  button:hover{background:#fff}
+  button:active{transform:scale(.97)}
+  .item{background:rgba(255,255,255,.82);border:1px solid #8743571a;border-radius:16px;
+    padding:14px 16px;margin-bottom:12px;
+    box-shadow:0 10px 26px -18px rgba(70,34,52,.55),inset 0 1px 0 #fff}
+  .item h2{font-size:14px;margin:0 0 3px;color:var(--accent);font-weight:600}
+  .meta{font-size:12px;color:var(--mute);word-break:break-all}
+  .audio{display:flex;gap:18px;flex-wrap:wrap;margin-top:10px}
+  .audio label{font-size:12px;color:#6f5f66;display:flex;flex-direction:column;gap:5px}
+  audio{height:34px;width:250px;max-width:66vw}
+  pre{background:#f6f1f3;border-radius:10px;padding:10px;overflow:auto;max-height:280px;
+    font-size:11.5px;margin:10px 0 0}
+  .empty{color:var(--mute);padding:34px 0;text-align:center;font-size:13px}
+  .tag{display:inline-block;font-size:11px;color:#8a6d7a;background:#f3e8ed;
+    border-radius:7px;padding:1px 7px;margin-left:6px}
+  .review{margin-top:12px;padding:12px;border:1px solid #87435718;border-radius:12px;background:#fff9fb}
+  .review-title{font-size:12px;color:var(--accent);font-weight:600;margin-bottom:5px}
+  .review-hint{font-size:11px;color:var(--mute);margin-bottom:7px}
+  .review textarea{display:block;width:100%;min-height:76px;resize:vertical;border:1px solid #87435726;
+    border-radius:9px;padding:9px 10px;background:#fff;color:var(--ink);
+    font:13px/1.6 "Microsoft YaHei","PingFang SC",system-ui,sans-serif}
+  .review-actions{display:flex;align-items:center;gap:10px;margin-top:7px}
+  .review-status{font-size:11px;color:var(--mute)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>语音陪练 · 通话记录</h1>
+  <p class="hint">每一通挂断后自动存到服务器：老师录音、你的录音、当时的日志。教师复核笔记只保存在当前浏览器，可随索引一起导出。</p>
+  <div class="bar">
+    <button id="reload">刷新</button>
+    <button id="download">下载索引 JSON</button>
+  </div>
+  <div id="list"></div>
+</div>
+<script>
+  const list = document.getElementById("list");
+  let cache = [];
+
+  function wavUrl(pcmBytes, rate) {
+    const buffer = new ArrayBuffer(44 + pcmBytes.length);
+    const view = new DataView(buffer);
+    const put = (offset, text) => {
+      for (let i = 0; i < text.length; i += 1) view.setUint8(offset + i, text.charCodeAt(i));
+    };
+    put(0, "RIFF"); view.setUint32(4, 36 + pcmBytes.length, true); put(8, "WAVEfmt ");
+    view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+    view.setUint32(24, rate, true); view.setUint32(28, rate * 2, true);
+    view.setUint16(32, 2, true); view.setUint16(34, 16, true);
+    put(36, "data"); view.setUint32(40, pcmBytes.length, true);
+    new Uint8Array(buffer, 44).set(pcmBytes);
+    return URL.createObjectURL(new Blob([buffer], { type: "audio/wav" }));
+  }
+
+  async function attachAudio(url, holder, label) {
+    try {
+      const response = await fetch(url, { cache: "no-store" });
+      if (!response.ok) throw new Error(response.status);
+      const payload = await response.json();
+      const binary = atob(payload.pcm || "");
+      if (!binary.length) throw new Error("empty");
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+      const audio = document.createElement("audio");
+      audio.controls = true;
+      audio.preload = "none";
+      audio.src = wavUrl(bytes, payload.rate || 16000);
+      holder.replaceChildren(audio);
+    } catch (error) {
+      holder.textContent = label || "录音读取失败";
+    }
+  }
+
+  function localTime(value) {
+    if (!value) return "";
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return String(value);
+    const pad = (n) => String(n).padStart(2, "0");
+    return date.getFullYear() + "-" + pad(date.getMonth() + 1) + "-" + pad(date.getDate()) +
+      " " + pad(date.getHours()) + ":" + pad(date.getMinutes()) + ":" + pad(date.getSeconds());
+  }
+
+  const REVIEW_KEY = "piano.voice.archive-reviews.v1";
+  function readReviews() {
+    try {
+      const value = JSON.parse(localStorage.getItem(REVIEW_KEY) || "{}");
+      return value && typeof value === "object" && !Array.isArray(value) ? value : {};
+    } catch (error) { return {}; }
+  }
+  function reviewKey(folder) { return "folder:" + String(folder || "").slice(0, 100); }
+  function savedReview(folder) { return readReviews()[reviewKey(folder)] || null; }
+
+  function row(item, index, total) {
+    const box = document.createElement("div");
+    box.className = "item";
+    const title = document.createElement("h2");
+    title.textContent = "第 " + (total - index) + " 通 · " + localTime(item.at);
+    const meta = document.createElement("div");
+    meta.className = "meta";
+    const d = item.debug || {};
+    meta.textContent = "已发送 " + (d.sent ?? "-") + " 帧 · 已播放 " + (d.played ?? "-") +
+      " 片 · 音频 " + (d.audio || "-") + " · 事件 " + (item.events ?? 0) + " 条";
+    box.append(title, meta);
+
+    if (item.score) {
+      const score = document.createElement("div");
+      score.className = "meta";
+      score.textContent = "谱面：" + String(item.score).slice(0, 140);
+      box.append(score);
+    }
+
+    if (item.teacher || item.student) {
+      const audio = document.createElement("div");
+      audio.className = "audio";
+      [["老师录音", item.teacher], ["我的声音", item.student]].forEach(([label, url]) => {
+        if (!url) return;
+        const wrap = document.createElement("label");
+        wrap.append(label);
+        const slot = document.createElement("span");
+        slot.textContent = "载入中…";
+        wrap.append(slot);
+        audio.append(wrap);
+        attachAudio(url, slot, "这条没有录音文件");
+      });
+      box.append(audio);
+    } else {
+      const none = document.createElement("div");
+      none.className = "meta";
+      none.textContent = "这一通没有音频存档";
+      box.append(none);
+    }
+
+    const review = document.createElement("section");
+    review.className = "review";
+    const reviewTitle = document.createElement("div");
+    reviewTitle.className = "review-title";
+    reviewTitle.textContent = "教师复核笔记";
+    const reviewHint = document.createElement("div");
+    reviewHint.className = "review-hint";
+    reviewHint.textContent = "可记录核对后的小节、实际听感和下一步练法；只保存在此浏览器。";
+    const textarea = document.createElement("textarea");
+    textarea.maxLength = 2000;
+    textarea.setAttribute("aria-label", "教师复核笔记");
+    textarea.placeholder = "例如：第 7 小节确有两个音偏轻；下次单手慢练并注意旋律声部。";
+    textarea.value = savedReview(item.folder)?.text || "";
+    const reviewActions = document.createElement("div");
+    reviewActions.className = "review-actions";
+    const saveReview = document.createElement("button");
+    saveReview.type = "button";
+    saveReview.textContent = "保存笔记";
+    const reviewStatus = document.createElement("span");
+    reviewStatus.className = "review-status";
+    const existingReview = savedReview(item.folder);
+    if (existingReview?.savedAt) reviewStatus.textContent = "本机保存于 " + localTime(existingReview.savedAt);
+    saveReview.onclick = () => {
+      const reviews = readReviews();
+      const key = reviewKey(item.folder);
+      const text = textarea.value.trim();
+      if (text) reviews[key] = { text, savedAt: new Date().toISOString() };
+      else delete reviews[key];
+      try {
+        localStorage.setItem(REVIEW_KEY, JSON.stringify(reviews));
+        item.teacherReview = text ? reviews[key] : null;
+        reviewStatus.textContent = text ? "已保存在此浏览器" : "笔记已清除";
+      } catch (error) {
+        reviewStatus.textContent = "保存失败：浏览器本机存储不可用";
+      }
+    };
+    reviewActions.append(saveReview, reviewStatus);
+    review.append(reviewTitle, reviewHint, textarea, reviewActions);
+    box.append(review);
+
+    const toggle = document.createElement("button");
+    toggle.textContent = "查看日志";
+    toggle.style.marginTop = "10px";
+    const pre = document.createElement("pre");
+    pre.hidden = true;
+    toggle.onclick = async () => {
+      if (pre.hidden && !pre.textContent) {
+        try {
+          const response = await fetch("voice-archive/" + item.folder + "/log.json", { cache: "no-store" });
+          pre.textContent = await response.text();
+        } catch (error) {
+          pre.textContent = "（日志读取失败）";
+        }
+      }
+      pre.hidden = !pre.hidden;
+      toggle.textContent = pre.hidden ? "查看日志" : "收起日志";
+    };
+    box.append(toggle, pre);
+    return box;
+  }
+
+  async function render() {
+    list.replaceChildren();
+    list.textContent = "正在读取…";
+    try {
+      const response = await fetch("voice-archive/index.json", { cache: "no-store" });
+      cache = response.ok ? await response.json() : [];
+    } catch (error) {
+      cache = [];
+    }
+    list.replaceChildren();
+    if (!cache.length) {
+      list.innerHTML = '<div class="empty">还没有记录。用一次语音陪练，挂断后回到这里刷新。</div>';
+      return;
+    }
+    cache.forEach((item, index) => list.append(row(item, index, cache.length)));
+  }
+
+  document.getElementById("reload").onclick = render;
+  document.getElementById("download").onclick = () => {
+    const exported = cache.map((item) => ({ ...item, teacherReview: savedReview(item.folder) }));
+    const blob = new Blob([JSON.stringify(exported, null, 2)], { type: "application/json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "voice-archive-index.json";
+    a.click();
+  };
+  render();
+</script>
+</body>
+</html>

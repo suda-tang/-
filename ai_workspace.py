@@ -13,8 +13,19 @@ _stream_progress=threading.local()
 
 from contextlib import contextmanager
 from functools import wraps
-_model_active=threading.BoundedSemaphore(1)
-_model_waiters=threading.BoundedSemaphore(8)
+# ★ 2026-12-08 并发放开：原先是 active=1 / waiters=8，全局串行调模型，
+#   一个人用没问题，多台设备同时用就排队（第 9 个直接拒）。
+#   本地 DSH（8768）的并发闸门实测定在 4，这里对齐到 4，
+#   既不浪费上游能力，也不越过「16 会触发限流」的红线。
+#   可用环境变量覆盖，方便回退：PIANO_MODEL_CONCURRENCY=1 即恢复串行。
+def _env_int(name, default):
+    try:
+        return max(1, int(os.environ.get(name, default)))
+    except (TypeError, ValueError):
+        return default
+
+_model_active=threading.BoundedSemaphore(_env_int('PIANO_MODEL_CONCURRENCY', 4))
+_model_waiters=threading.BoundedSemaphore(_env_int('PIANO_MODEL_QUEUE', 16))
 
 @contextmanager
 def model_slot():

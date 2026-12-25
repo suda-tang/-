@@ -733,6 +733,59 @@ def log_mentor_access(handler, parsed):
     except OSError:
         pass
 
+def coach30(handler):
+    import sqlite3,hashlib,hmac,json,time,os,re,http.client,upload_auth
+    fail=lambda msg,status:handler.json_response({'error':msg},status)
+    try:
+        size=int(handler.headers.get('Content-Length','0'))
+        if not 0<size<=64000:return fail('笔记大小超限',413)
+        data=json.loads(handler.rfile.read(size))
+        if not isinstance(data,dict):raise ValueError()
+    except (TypeError,ValueError):return fail('请求格式错误',400)
+    key=upload_auth._key()
+    if not key:return fail('配对服务暂不可用',503)
+    owner=data.get('owner','')
+    if not isinstance(owner,str) or not re.fullmatch('[a-f0-9]{64}',owner):return fail('设备未配对',400)
+    def tag(msg):return hmac.digest(key,b'piano-notebook-v1\0'+msg.encode(),'sha256').hex()
+    token=tag('owner:'+owner)
+    if data.get('pair') is True:
+        if not upload_auth.authorized(handler):return fail('需要登录',401)
+        return handler.json_response({'token':token})
+    slot=data.get('slot','')
+    if not isinstance(slot,str) or not re.fullmatch('[a-f0-9]{64}',slot):return fail('无效曲谱',400)
+    blob=data.get('blob','')
+    version=data.get('version',0)
+    if not isinstance(version,int) or not 0<=version<=int(time.time()*1000)+300000 or not isinstance(blob,str) or len(blob)>59000 or (blob and (not version or not re.fullmatch('[A-Za-z0-9+/=]+',blob))):return fail('笔记格式错误',400)
+    replicate=bool(data.get('mirror'))
+    def signature(v,b):return tag('mirror:'+owner+slot+str(v)+':'+b)
+    auth=signature(version,blob) if replicate else token
+    if not hmac.compare_digest(str(data.get('auth','')).encode(),auth.encode()):return fail('未配对',403)
+    def merge(v,b):
+        import contextlib
+        with contextlib.closing(sqlite3.connect(ROOT/'.sites-runtime'/'private-notes30.sqlite',timeout=3)) as db,db:
+            db.execute('CREATE TABLE IF NOT EXISTS notes(owner TEXT,slot TEXT,v INTEGER,b TEXT,PRIMARY KEY(owner,slot))')
+            if b:
+                db.execute('INSERT INTO notes VALUES(?,?,?,?) ON CONFLICT(owner,slot) DO UPDATE SET v=excluded.v,b=excluded.b WHERE (excluded.v,excluded.b)>(notes.v,notes.b)',(owner,slot,v,b))
+            return db.execute('SELECT v,b FROM notes WHERE owner=? AND slot=?',(owner,slot)).fetchone() or (0,'')
+    v,b=merge(version,blob)
+    if replicate:return handler.json_response(dict(version=v,blob=b,proof=signature(v,b)))
+    peer='192.168.2.77' if Path('D:/Piano/ha-pair-219/session19.bin').exists() else '192.168.2.219'
+    mirrored=False
+    c=http.client.HTTPConnection(peer,5173,timeout=1.8)
+    try:
+        c.request('POST','/api/private-notes',json.dumps(dict(owner=owner,slot=slot,version=v,blob=b,mirror=True,auth=signature(v,b))),{'Content-Type':'application/json'})
+        r=c.getresponse()
+        if r.status==200:
+            answer=json.loads(r.read(65000))
+            mv,mb=answer['version'],answer['blob']
+            if hmac.compare_digest(answer['proof'],signature(mv,mb)):
+                if (mv,mb)>(v,b):v,b=merge(mv,mb)
+                mirrored=True
+    except (http.client.HTTPException,OSError,KeyError,TypeError,ValueError):pass
+    finally:c.close()
+    return handler.json_response(dict(version=v,blob=b,mirrored=mirrored))
+
+
 class Handler(SimpleHTTPRequestHandler):
     # 默认 HTTP/1.0：那样每个资源都要重新握手一次，首屏四十几个请求就是四十几
     # 次 TCP（HTTPS 下还要 TLS）握手 —— 手机上每次上百毫秒，累积起来好几秒。
@@ -930,6 +983,14 @@ class Handler(SimpleHTTPRequestHandler):
         except Exception:
             pass
     def do_GET(self):
+        # 语音陪练的 WebSocket：公网走 frp 时 TLS 在服务端就终结了，
+        # 请求直接打到 5173，所以这一层必须自己接管再转给 5177。
+        if self.headers.get('Upgrade', '').lower() == 'websocket'                 and urlparse(self.path).path.startswith('/voice-ws'):
+            import voice_ws_bridge
+            return voice_ws_bridge.handle(self)
+        if urlparse(self.path).path.startswith('/api/voice'):
+            import voice_api
+            return voice_api.handle(self)
         # 邮件追踪像素：只放行 /t/o.gif，报表与看板不对外。
         # 放在 allowed() 之前——像素要被各家邮箱的图片代理抓取，不能受同源限制。
         if urlparse(self.path).path=='/t/o.gif':
@@ -1227,12 +1288,20 @@ class Handler(SimpleHTTPRequestHandler):
     def do_DELETE(self):
         # 误产生的 AI 任务记录以前只能改状态、不能清除（测试报告 #16）。
         if not self.allowed(): return self.json_response({'error':'仅接受本机同源请求'},403)
+        if urlparse(self.path).path.startswith('/api/voice'):
+            import voice_api
+            return voice_api.handle(self)
         if urlparse(self.path).path=='/api/ai-tasks':
             import ai_task_store
             return ai_task_store.handle(self)
         return self.json_response({'error':'接口不存在'},404)
     def do_POST(self):
         if not self.allowed(): return self.json_response({'error':'仅接受本机同源请求'},403)
+        if urlparse(self.path).path=='/api/private-notes':
+            return coach30(self)
+        if urlparse(self.path).path.startswith('/api/voice'):
+            import voice_api
+            return voice_api.handle(self)
         if urlparse(self.path).path=='/api/visit':
             import mentor_analytics
             return mentor_analytics.record(self)
@@ -1604,7 +1673,28 @@ def watch_degradation():
         except Exception as error:
             print('看门狗：触发重启失败：'+str(error),flush=True)
 
+def _port_open(port, host='127.0.0.1', timeout=0.35):
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
 if __name__ == '__main__':
+    # 语音陪练中继跟着主服务一起起（独立进程，端口 5174）。
+    try:
+        _relay_script = ROOT / 'voice_server.py'
+        if _relay_script.is_file() and not _port_open(5177):
+            _flags = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
+            subprocess.Popen([sys.executable, str(_relay_script)], cwd=str(ROOT),
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             creationflags=_flags, close_fds=True)
+            print('Voice tutor relay: ws://127.0.0.1:5177/voice', flush=True)
+        else:
+            print('Voice tutor relay: already running or script missing', flush=True)
+    except Exception as _voice_error:
+        print('Voice tutor relay unavailable: '+str(_voice_error), flush=True)
     print(f'Piano Lab: http://127.0.0.1:{PORT}', flush=True)
     print('Audiveris: '+('ready' if audiveris_path() else 'not configured; PDF preview and sample practice remain available'), flush=True)
     audit_bundle()
@@ -1612,6 +1702,11 @@ if __name__ == '__main__':
     # "::" + IPV6_V6ONLY=0 → 同一端口同时接受 IPv4 与 IPv6（含外网 IPv6 直连）。
     class DualStackServer(ThreadingHTTPServer):
         address_family = socket.AF_INET6
+        # ★ 2026-12-08 并发放开：ThreadingHTTPServer 默认 request_queue_size=5，
+        #   多人同时打开页面/AI 对话时，第 6 个连接会被内核直接拒（Connection reset）。
+        #   128 是 Linux/Windows 都稳的值；daemon_threads 让关服务时不被长连接拖住。
+        request_queue_size = 128
+        daemon_threads = True
         def server_bind(self):
             self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
             super().server_bind()

@@ -17,8 +17,14 @@ SEARCH_BUDGET=24
 def public_url(url):
  p=urlparse(url)
  if p.scheme not in ('http','https') or not p.hostname or p.username or p.port not in (None,80,443):raise ValueError('仅接受公网网页地址')
+ # 2026-12-21：代理软件（Clash/Surge 等）的 fake-ip 模式会把域名解析到 198.18.0.0/15，
+ # 这是虚拟地址，实际请求经系统代理发往真实公网；Python 的 is_global 会把它判为内网而误杀，
+ # 导致所有音乐/曲谱外链都报「不能下载内网地址」。198.18.0.0/15 是 RFC2544 保留段，
+ # 真实公网服务不会占用，放行它不引入真实 SSRF 风险；其余私有地址仍严格拒绝。
+ fake=(ipaddress.ip_network('198.18.0.0/15'),ipaddress.ip_network('2001:2::/32'))
  for record in socket.getaddrinfo(p.hostname,p.port or 443):
-  if not ipaddress.ip_address(record[4][0]).is_global:raise ValueError('不能下载内网地址')
+  addr=ipaddress.ip_address(record[4][0])
+  if not addr.is_global and not any(addr in n for n in fake):raise ValueError('不能下载内网地址')
 
 def query_tokens(query):
  return [t for t in re.split(r'[\s,，、/]+',query) if len(t)>=2]

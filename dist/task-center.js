@@ -19,9 +19,67 @@ export function taskContext(){
  const rows=[...tasks.values()].filter(t=>t.kind!=='ai');
  return {syncedAt:lastSyncedAt,syncError:lastPollError||null,items:rows.map(t=>({id:t.jobId||t.id,title:t.scoreTitle||t.label||'',digest:t.digest||null,kind:t.kind,status:t.status,stage:t.detail||t.stage||'',progress:t.progress,openClass:!!t.openClass,retryAvailable:t.status==='failed'&&!!t.jobId}))};
 }
-const tasks=new Map();let classroomLimit=60;let panel,list,summary,lastDraw='',foreground={},polling=true,lastPollError='';const visualProgress=new Map();
+const tasks=new Map();let classroomLimit=60;let openclassLimit=60;let panel,list,summary,lastDraw='',foreground={},polling=true,lastPollError='';const visualProgress=new Map();
 function smoothProgress(bar,id,target){const start=visualProgress.get(id)??0,from=Math.min(start,target),direction=target>=start?1:-1,started=performance.now(),duration=Math.max(180,Math.abs(target-start)*10);function frame(now){const value=from+Math.min(1,(now-started)/duration)*Math.abs(target-start);const next=direction>0?value:Math.max(0,start-(value-from));bar.value=next;visualProgress.set(id,next);if(Math.abs(next-target)>.05)requestAnimationFrame(frame);else{bar.value=target;visualProgress.set(id,target);}}requestAnimationFrame(frame);}
-function init(){if(panel){{const target=document.querySelector('#workspace-tasks')||document.querySelector('.score-library')?.parentElement;if(target&&panel.parentElement!==target)target.append(panel);}return;}panel=document.createElement('details');panel.className='task-center';panel.open=true;panel.addEventListener('toggle',()=>{if(panel.open)draw();});summary=document.createElement('summary');summary.textContent='任务中心';list=document.createElement('div');list.className='task-list';list.setAttribute('aria-live','polite');panel.append(summary,list);new IntersectionObserver(entries=>{if(entries.some(e=>e.isIntersecting))draw()}).observe(panel);const target=document.querySelector('#workspace-tasks');if(target)target.append(panel);else document.querySelector('.score-library')?.after(panel);}
+function init(){if(panel){{const target=document.querySelector('#workspace-tasks')||document.querySelector('.score-library')?.parentElement;if(target&&panel.parentElement!==target)target.append(panel);}return;}panel=document.createElement('details');panel.className='task-center';panel.open=true;panel.addEventListener('toggle',()=>{if(panel.open)draw();});summary=document.createElement('summary');summary.textContent='任务中心';list=document.createElement('div');list.className='task-list';list.setAttribute('aria-live','polite');panel.append(summary,list);installTools36();new IntersectionObserver(entries=>{if(entries.some(e=>e.isIntersecting))draw()}).observe(panel);const target=document.querySelector('#workspace-tasks');if(target)target.append(panel);else document.querySelector('.score-library')?.after(panel);}
+let query36='',scope36='all',tools36
+function taskMatches36(t){
+ const hit=scope36==='all'||(scope36==='busy'?['queued','running'].includes(t.status):scope36==='review'?['failed','needs_review'].includes(t.status):t.status===scope36)
+ return hit&&(!query36||[t.label,t.scoreTitle,t.kind,t.detail].join(' ').toLowerCase().includes(query36))
+}
+function installTools36(){
+ const style=document.createElement('style')
+ style.textContent=`
+#workspace-tasks .tools36{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:0 2px 8px;flex-wrap:wrap}
+#workspace-tasks .tools36 strong{font-size:17px;letter-spacing:.01em;color:#392f35;font-weight:620}
+#workspace-tasks .tools36 button{display:inline-flex;align-items:center;justify-content:center;min-width:36px;height:36px;box-sizing:border-box;border:0;border-radius:50%;padding:0;background:#ffffffa6;color:#963d51;box-shadow:0 1px 4px #5932440d,inset 0 1px white;cursor:pointer}
+#workspace-tasks .tools36 button[aria-expanded=true]{background:#9a3a5115}
+#workspace-tasks .tools36 svg{width:18px;height:18px}
+#workspace-tasks .tools36>div:not([hidden]){flex:1 0 100%;display:grid;gap:8px}
+#workspace-tasks .tools36 input{width:100%;min-width:0;box-sizing:border-box;border-radius:12px;background:#fff9;border:1px solid #7f3c501c;font:inherit;font-size:16px;padding:10px 12px}
+#workspace-tasks .tools36 nav{display:flex;gap:4px}
+#workspace-tasks .tools36 nav button{flex:1;white-space:nowrap;font-size:12px;border-radius:10px;color:#655761}
+#workspace-tasks .tools36 nav button[aria-pressed=true]{color:#973244;background:#a1293814;font-weight:600}
+html body.studio #workspace-tasks .task-resource{display:none!important}
+html body.studio #workspace-tasks .task-list{scrollbar-width:thin;scrollbar-color:#98405238 transparent;max-height:min(66dvh,850px)!important;scroll-padding:8px}
+html body.studio #workspace-tasks .task-group-toggle{min-height:48px!important;padding:10px 5px!important;align-items:center!important;font-weight:600;letter-spacing:.01em}
+html body.studio #workspace-tasks .task-group-toggle small{font-variant-numeric:tabular-nums;color:#995668;font-size:12px}
+html body.studio #workspace-tasks .task-row{padding:14px!important;gap:7px 9px!important;border-radius:17px!important;box-shadow:inset 0 1px 0 #fff9,0 3px 8px #57233d04!important}
+html body.studio #workspace-tasks .task-row strong{font-size:14px!important;font-weight:600;line-height:1.55;white-space:normal;overflow-wrap:anywhere}
+html body.studio #workspace-tasks .task-row .task-detail{line-height:1.55;font-size:12px;overflow-wrap:anywhere}
+html body.studio #workspace-tasks .task-row .task-percent{font-variant-numeric:tabular-nums;font-size:12px!important;font-weight:550;line-height:22px}
+html body.studio #workspace-tasks .task-row progress{height:5px!important;margin:2px 0 4px!important}
+html body.studio #workspace-tasks .task-row[data-status=complete] progress{height:3px!important;opacity:.76}
+html body.studio #workspace-tasks .task-row .actions36{display:flex;gap:9px;grid-column:1/-1;flex-wrap:wrap}
+html body.studio #workspace-tasks .actions36 .small-button{display:inline-flex;align-items:center;justify-content:center;min-height:37px;height:auto!important;border-radius:12px!important;font-size:13px!important;padding:7px 14px!important;min-width:0;margin:0!important;line-height:1.4;transition:background .18s,transform .18s}
+html body.studio #workspace-tasks .actions36 .small-button:first-child{color:#91374b!important;font-weight:550}
+#workspace-tasks button:focus-visible{outline:2px solid #a03b52;outline-offset:1px}
+@media(hover:hover){html body.studio #workspace-tasks .actions36 button:hover{background:#fff!important;transform:translateY(-1px)}}
+@media(pointer:coarse){html body.studio #workspace-tasks .actions36 .small-button{min-height:44px}}
+@media(prefers-reduced-motion:reduce){#workspace-tasks .tools36 *,#workspace-tasks .task-row button{transition:none!important;transform:none!important}}
+`
+ document.head.append(style)
+ tools36=document.createElement('div');tools36.className='tools36'
+ tools36.innerHTML='<strong>任务中心</strong><button type="button" aria-expanded="false" aria-label="搜索与筛选任务" title="搜索与筛选任务"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="10" cy="10" r="6.8"/><path d="m15 15 6 6"/></svg></button><div hidden><input aria-label="搜索任务" type="search" placeholder="曲名或任务名称"><nav aria-label="任务状态"></nav></div>'
+ const trigger=tools36.querySelector('button'),area=tools36.querySelector('div'),input=area.querySelector('input'),strip=area.querySelector('nav')
+ const update=()=>{query36=input.value.trim().toLowerCase();lastDraw='';draw();list.scrollTop=0}
+ let timer
+ input.oninput=()=>{clearTimeout(timer);timer=setTimeout(update,130)}
+ for(const [id,name] of [['all','全部'],['busy','进行中'],['review','待处理'],['complete','已完成']]){
+  const b=document.createElement('button');b.type='button';b.textContent=name;b.setAttribute('aria-pressed',String(id===scope36))
+  b.onclick=()=>{scope36=id;for(const el of strip.children)el.setAttribute('aria-pressed',String(el===b));update()}
+  strip.append(b)
+ }
+ trigger.onclick=()=>{
+  area.hidden=!area.hidden;trigger.setAttribute('aria-expanded',String(!area.hidden))
+  if(area.hidden){input.value='';strip.firstChild.click();trigger.focus();return}
+  if(!matchMedia('(prefers-reduced-motion: reduce)').matches)area.animate([{opacity:0,transform:'translateY(-5px)'},{opacity:1,transform:'none'}],{duration:190})
+  input.focus({preventScroll:true})
+ }
+ area.onkeydown=e=>{if(e.key==='Escape'){e.stopPropagation();trigger.click()}}
+ list.before(tools36)
+}
+
 function draw(){
  init();
  // ★ 2026-10-10：任务中心不在可见布局里（隐藏 / 不在当前 stage）时不必重绘。
@@ -30,14 +88,14 @@ function draw(){
  //   这里直接返回（lastDraw 不更新），等它真正可见/展开时再补画一次。
  if(!panel?.open||!panel.getClientRects?.().length)return;
  const rank={running:0,queued:1,needs_review:2,complete:3,cancelled:4,failed:5};
- const ordered=[...tasks.values()].sort((a,b)=>(rank[a.status]??4)-(rank[b.status]??4)||(a.priority??20)-(b.priority??20)||b.created-a.created);const classroomTotal=ordered.filter(x=>x.kind==='classroom'||x.kind==='openclass').length;const items=[...ordered.filter(x=>x.kind==='ai').slice(0,20),...ordered.filter(x=>x.kind==='classroom'||x.kind==='openclass').slice(0,classroomLimit),...ordered.filter(x=>!['ai','classroom','openclass'].includes(x.kind)).slice(0,60)];
+ const ordered=[...tasks.values()].filter(taskMatches36).sort((a,b)=>(rank[a.status]??4)-(rank[b.status]??4)||(a.priority??20)-(b.priority??20)||b.created-a.created);const classroomTotal=ordered.filter(x=>x.kind==='classroom').length;const openclassTotal=ordered.filter(x=>x.kind==='openclass').length;const items=[...ordered.filter(x=>x.kind==='ai').slice(0,20),...ordered.filter(x=>x.kind==='classroom').slice(0,classroomLimit),...ordered.filter(x=>x.kind==='openclass').slice(0,openclassLimit),...ordered.filter(x=>!['ai','classroom','openclass'].includes(x.kind)).slice(0,60)];
  const signature=JSON.stringify([items.map(item=>[item.id,item.status,item.kind,item.scoreTitle,item.label,item.detail,item.priority,item.indeterminate,Number.isFinite(item.progress)?Math.round(item.progress):item.progress]),foreground]);if(signature===lastDraw)return;lastDraw=signature;
- summary.textContent='任务中心';list.replaceChildren();if(!items.length){list.textContent=polling?'正在同步任务记录…':lastPollError?'任务暂时无法载入，正在重试：'+lastPollError:'暂无任务';return;}
+ summary.textContent='任务中心';list.replaceChildren();if(!items.length){list.textContent=(query36||scope36!=='all')?'没有符合条件的任务':polling?'正在同步任务记录…':lastPollError?'任务暂时无法载入，正在重试：'+lastPollError:'暂无任务';return;}
  const active=items.find(item=>item.status==='running')||items.find(item=>item.status==='queued');
  if(active||foreground?.owner){const resource=document.createElement('p');resource.className='task-resource';const owner=foreground?.owner?'前台操作不会暂停后台队列':'后台队列空闲，准备开始';resource.textContent=active?`当前任务：${active.scoreTitle||active.label||'未命名曲谱'} · ${({classroom:'曲谱课堂',openclass:'公开课课堂',profile:'曲谱档案与记谱核对',arrangement:'配器与鼓伴奏',expression:'演奏表情',metadata:'标题与封面',pdf:'PDF 预览',transcription:'音视频转录',photos:'照片整理与识谱',ai:'AI 指令'})[active.kind]||'音符识别'}。${active.status==='running'?'正在处理。':'已排队，后台将继续运行。'}`:owner;list.append(resource);}
  const containers={};for(const [key,label]of [['ai','AI 任务'],['classroom','曲谱课堂'],['openclass','公开课课堂'],['queue','处理队列']]){
-  const subset=items.filter(item=>(item.kind==='ai'?'ai':item.kind==='classroom'?'classroom':item.kind==='openclass'?'openclass':'queue')===key);const group=document.createElement('section');group.className='task-group';group.classList.toggle('is-expanded',groupOpen[key]);const toggle=document.createElement('button');toggle.type='button';toggle.className='task-group-toggle';toggle.setAttribute('aria-expanded',String(groupOpen[key]));const name=document.createElement('span');name.textContent=label;const count=document.createElement('small');const running=subset.filter(t=>['running','queued'].includes(t.status));// ★ 2026-12-03：分组计数用全量 tasks Map（含被 slice 未渲染的），显示真实总数
- const allKind=[...tasks.values()].filter(t=>(t.kind==='ai'?'ai':t.kind==='classroom'?'classroom':t.kind==='openclass'?'openclass':'queue')===key);const shown=allKind.length;count.textContent=running.length?`${shown} · ${running.length} 项处理中`:String(shown);toggle.append(name,count);const fold=document.createElement('div');fold.className='task-group-fold';const body=document.createElement('div');body.className='task-group-items';body.inert=!groupOpen[key];fold.append(body);group.append(toggle,fold);list.append(group);containers[key]=body;toggle.onclick=()=>{groupOpen[key]=!groupOpen[key];toggle.setAttribute('aria-expanded',String(groupOpen[key]));group.classList.toggle('is-expanded',groupOpen[key]);body.inert=!groupOpen[key];if(groupOpen[key]){group.classList.add('is-unfurling');setTimeout(()=>group.classList.remove('is-unfurling'),1100);}};
+  const subset=items.filter(item=>(item.kind==='ai'?'ai':item.kind==='classroom'?'classroom':item.kind==='openclass'?'openclass':'queue')===key);const group=document.createElement('section');const visible36=query36||scope36!=='all'?true:groupOpen[key];group.className='task-group';group.classList.toggle('is-expanded',visible36);const toggle=document.createElement('button');toggle.type='button';toggle.className='task-group-toggle';toggle.setAttribute('aria-expanded',String(visible36));const name=document.createElement('span');name.textContent=label;const count=document.createElement('small');const running=subset.filter(t=>['running','queued'].includes(t.status));// ★ 2026-12-03：分组计数用全量 tasks Map（含被 slice 未渲染的），显示真实总数
+ const allKind=ordered.filter(t=>(t.kind==='ai'?'ai':t.kind==='classroom'?'classroom':t.kind==='openclass'?'openclass':'queue')===key);const shown=allKind.length;count.textContent=running.length?`${shown} / ${running.length} 进行中`:String(shown);toggle.append(name,count);const fold=document.createElement('div');fold.className='task-group-fold';const body=document.createElement('div');body.className='task-group-items';body.inert=!visible36;fold.append(body);group.append(toggle,fold);if(subset.length||(!query36&&scope36==="all"))list.append(group);containers[key]=body;toggle.onclick=()=>{groupOpen[key]=!group.classList.contains("is-expanded");toggle.setAttribute('aria-expanded',String(groupOpen[key]));group.classList.toggle('is-expanded',groupOpen[key]);body.inert=!groupOpen[key];if(groupOpen[key]){if(subset.length<=30){group.classList.add('is-unfurling');setTimeout(()=>group.classList.remove('is-unfurling'),1100);}}};
  }
  for(const item of items){
   const row=document.createElement('div');row.className='task-row';row.dataset.status=item.status;
@@ -46,7 +104,7 @@ function draw(){
   const kind=document.createElement('small');kind.textContent=({classroom:'曲谱课堂',openclass:'公开课课堂',profile:'曲谱档案与记谱核对',arrangement:'配器与鼓伴奏',expression:'演奏表情',metadata:'标题与封面',pdf:'PDF 预览',transcription:'音视频转录',photos:'照片整理与识谱',ai:'AI 指令'})[item.kind]||item.label||'音符识别';
   if(item.kind==='openclass'){const tag=document.createElement('span');tag.textContent='公开课';tag.style.cssText='display:inline-block;margin:0 4px;padding:0 6px;border-radius:6px;font-size:11px;line-height:16px;background:#922C32;color:#fff;vertical-align:middle';kind.after(tag);}
   const indeterminate=item.indeterminate&&item.status==='running';const waiting=item.status==='queued'&&(!Number.isFinite(item.progress)||Number(item.progress)<=0);const percent=document.createElement('b');percent.className='task-percent';percent.textContent=indeterminate?'处理中':waiting?'等待':Number.isFinite(item.progress)?Math.round(Math.max(0,Math.min(100,item.progress)))+'%':'等待';
-  row.append(title,kind,percent,state);if(!waiting){const bar=document.createElement('progress');bar.max=100;if(!indeterminate)bar.value=visualProgress.get(item.id)??0;bar.setAttribute('aria-label',title.textContent+' '+kind.textContent);row.append(bar);if(!indeterminate)smoothProgress(bar,item.id,Number(item.progress)||0);}
+  row.append(title,kind,percent,state);if(!waiting){const bar=document.createElement('progress');bar.max=100;if(!indeterminate)bar.value=visualProgress.get(item.id)??0;bar.setAttribute('aria-label',title.textContent+' '+kind.textContent);row.append(bar);if(!indeterminate){const target=Number(item.progress)||0;if(item.status==='running')smoothProgress(bar,item.id,target);else{bar.value=target;visualProgress.set(item.id,target);}}}
   if(item.kind==='transcription'&&item.status==='needs_review'){
    for(const [choice,label] of [['separate','分离钢琴后转录'],['original','直接转录原音频']]){
     const button=document.createElement('button');button.className='small-button';button.textContent=label;
@@ -54,7 +112,7 @@ function draw(){
    }
   }
   const action=document.createElement('button');action.className='small-button';
-  if(item.kind==='classroom'||item.kind==='openclass'){action.textContent='打开课堂';action.onclick=()=>document.dispatchEvent(new CustomEvent('classroom-open',{detail:{id:item.id.replace(/^omr-/, '').replace(/^classroom-/, '').replace(/^openclass-/, ''),title:item.scoreTitle||''}}));row.append(action);const openScoreBtn=document.createElement('button');openScoreBtn.className='small-button';openScoreBtn.textContent='打开曲谱';openScoreBtn.title='直接打开本课对应曲谱';openScoreBtn.onclick=async()=>{openScoreBtn.disabled=true;try{const cid=item.id.replace(/^omr-/,'').replace(/^classroom-/,'').replace(/^openclass-/,'');const response=await fetch('/api/classroom?id='+cid);if(!response.ok)throw Error('未能读取课堂');const course=await response.json();if(!course.scoreId)throw Error('该课堂尚未关联曲谱');const playPanel=document.querySelector('.workspace-nav [data-panel="play"]');if(playPanel&&document.body.dataset.workspace!=='play')playPanel.click();await new Promise((resolve,reject)=>document.dispatchEvent(new CustomEvent('ai-open-score',{detail:{id:course.scoreId,resolve,reject}})));}catch(error){state.textContent=error.message}finally{openScoreBtn.disabled=false}};row.append(openScoreBtn);if(item.status==='failed'){const retry=document.createElement('button');retry.className='small-button';retry.textContent='继续生成';retry.onclick=async()=>{retry.disabled=true;try{const id=item.id.replace(/^omr-/,'').replace(/^classroom-/,'').replace(/^openclass-/,'');const response=await fetch('/api/classroom?id='+id);if(!response.ok)throw Error('未能读取课程');const course=await response.json();const data=Object.fromEntries(['scoreId','scope','start','end','goal','level','mode','features'].map(k=>[k,course[k]]));data.duration=[20,35,40,45,90].includes(course.duration)?course.duration:45;if(course.openClass)data.openClass=true;const result=await fetch('/api/classroom/create',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});const updated=await result.json();if(!result.ok)throw Error(updated.error||'未能继续生成');reportTask(item.id,{status:updated.status==='complete'?'complete':'queued',progress:updated.progress,detail:updated.message});}catch(error){state.textContent=error.message}finally{retry.disabled=false}};row.append(retry)}row.style.setProperty('--row-order',containers[item.kind].children.length);containers[item.kind].append(row);continue;}
+  if(item.kind==='classroom'||item.kind==='openclass'){action.textContent='打开课堂';action.onclick=()=>document.dispatchEvent(new CustomEvent('classroom-open',{detail:{id:item.id.replace(/^omr-/, '').replace(/^classroom-/, '').replace(/^openclass-/, ''),title:item.scoreTitle||''}}));row.append(action);const openScoreBtn=document.createElement('button');openScoreBtn.className='small-button';openScoreBtn.textContent='打开曲谱';openScoreBtn.title='直接打开本课对应曲谱';openScoreBtn.onclick=async()=>{openScoreBtn.disabled=true;try{const cid=item.id.replace(/^omr-/,'').replace(/^classroom-/,'').replace(/^openclass-/,'');let scoreId=item.scoreId;if(!scoreId){const response=await fetch('/api/classroom?id='+cid);if(!response.ok)throw Error('未能读取课堂');const course=await response.json();scoreId=course.scoreId;}if(!scoreId)throw Error('该课堂尚未关联曲谱');await new Promise((resolve,reject)=>document.dispatchEvent(new CustomEvent('ai-open-score',{detail:{id:scoreId,navigate:true,resolve,reject}})));}catch(error){state.textContent=error.message}finally{openScoreBtn.disabled=false}};row.append(openScoreBtn);if(item.status==='failed'){const retry=document.createElement('button');retry.className='small-button';retry.textContent='继续生成';retry.onclick=async()=>{retry.disabled=true;try{const id=item.id.replace(/^omr-/,'').replace(/^classroom-/,'').replace(/^openclass-/,'');const response=await fetch('/api/classroom?id='+id);if(!response.ok)throw Error('未能读取课程');const course=await response.json();const data=Object.fromEntries(['scoreId','scope','start','end','goal','level','mode','features'].map(k=>[k,course[k]]));data.duration=[20,35,40,45,90].includes(course.duration)?course.duration:45;if(course.openClass)data.openClass=true;const result=await fetch('/api/classroom/create',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});const updated=await result.json();if(!result.ok)throw Error(updated.error||'未能继续生成');reportTask(item.id,{status:updated.status==='complete'?'complete':'queued',progress:updated.progress,detail:updated.message});}catch(error){state.textContent=error.message}finally{retry.disabled=false}};row.append(retry)}row.style.setProperty('--row-order',containers[item.kind].children.length);containers[item.kind].append(row);continue;}
   if(item.status==='failed'&&item.kind&&item.jobId){action.textContent='重试';action.onclick=async()=>{action.disabled=true;try{const response=await fetch('/api/processing/retry',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:item.jobId})});if(!response.ok)throw Error('重试失败');reportTask(item.id,{status:'queued',detail:'等待重试'});}catch(error){state.textContent=error.message;action.disabled=false;}};}
   else if(item.digest&&['queued','running'].includes(item.status)){action.textContent='查看曲谱';action.onclick=()=>document.dispatchEvent(new CustomEvent('task-open-score',{detail:item}));}
   else if(item.cancel&&['queued','running'].includes(item.status)){action.textContent='取消';action.onclick=item.cancel;}else action.hidden=true;
@@ -70,12 +128,27 @@ function draw(){
   if(item.kind==='ai'&&item.result){const resultBox=document.createElement('details');resultBox.className='ai-task-result';const heading=document.createElement('summary');heading.textContent='查看结果';const content=document.createElement('div');renderAssistantText(content,item.result);resultBox.append(heading,content);row.append(resultBox);}
   const container=containers[item.kind==='ai'?'ai':item.kind==='classroom'?'classroom':item.kind==='openclass'?'openclass':'queue'];row.style.setProperty('--row-order',container.children.length);container.append(row);
  }
- const shownClassroom=items.filter(x=>x.kind==='classroom'||x.kind==='openclass').length;
+ for(const row of list.querySelectorAll('.task-row')){
+  const buttons=[...row.querySelectorAll(':scope>button')]
+  if(buttons.length){const actions=document.createElement('div');actions.className='actions36';actions.append(...buttons);row.append(actions)}
+  const kind=row.querySelector(':scope>small')
+  if(kind&&/^(曲谱课堂|公开课课堂|公开课课堂公开课|AI 任务)$/.test(kind.textContent.trim()))kind.remove()
+  const detail=row.querySelector('.task-detail')
+  if(detail&&row.dataset.status==='complete'&&/^(课程已保存|已完成|处理完成|已就绪|完成|生成完成|课堂已生成)[。！.]?$/.test(detail.textContent.trim()))detail.hidden=true
+ }
+ const shownClassroom=items.filter(x=>x.kind==='classroom').length;
  if(classroomTotal>shownClassroom&&containers.classroom){
   const more=document.createElement('button');more.type='button';more.className='small-button task-more';
   more.textContent='显示更多（还有 '+(classroomTotal-shownClassroom)+' 首）';
   more.onclick=()=>{classroomLimit=Math.min(classroomTotal,classroomLimit+200);draw();};
   containers.classroom.append(more);
+ }
+ const shownOpenclass=items.filter(x=>x.kind==='openclass').length;
+ if(openclassTotal>shownOpenclass&&containers.openclass){
+  const more=document.createElement('button');more.type='button';more.className='small-button task-more';
+  more.textContent='显示更多（还有 '+(openclassTotal-shownOpenclass)+' 节）';
+  more.onclick=()=>{openclassLimit=Math.min(openclassTotal,openclassLimit+200);draw();};
+  containers.openclass.append(more);
  }
 }
 export function reportTask(id,changes){const previous=tasks.get(id)||{id,created:Date.now(),status:'running'};tasks.set(id,{...previous,...changes});draw();return id;}

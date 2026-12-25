@@ -1,6 +1,6 @@
 import {writtenExpression} from './written-expression.js';
 import {prepareAudioPlayback} from './audio-session.js';
-import {loadInstrument,rootFor,retainInstrumentSamples} from './instruments.js';
+import {profile37,loadInstrument,rootFor,retainInstrumentSamples} from './instruments.js?v=studio37';
 import {arrangeScore} from './harmony.js';
 import {preparePerformance} from './performance.js';
 import {loadPianoSamples,sampleRoot,selectLayer,releasePianoSamples} from './piano-samples.js';
@@ -96,11 +96,13 @@ export class ScorePlayer {
     this.beat=this.originalScore.events[index].beat;this.next=Math.max(0,this.score.events.findIndex(e=>e.beat>=this.beat));
     this.onUpdate({beat:this.beat,index,totalBeats:this.totalBeats,playing:false});
   }
-  sound(note,endBeat,velocity=.72,delay=0,scheduledTime=null) {
+  sound(note,endBeat,velocity=.72,delay=0,scheduledTime=null,sourceBeat=null) {
     const oscillator=this.context.createBufferSource(),gain=this.context.createGain(),filter=this.context.createBiquadFilter();
     const layer=selectLayer(velocity);
     const instrument=note.instrument||this.instrument;const root=instrument==='salamander'?sampleRoot(note.midi):rootFor(note.midi,instrument);const buffer=instrument==='salamander'?this.samples.find(item=>item[0]===root&&item[2]===layer)?.[1]:this.instrumentBanks.get(instrument)?.get(root);if(!buffer)return;
-    oscillator.buffer=buffer;oscillator.playbackRate.value=2**((note.midi-root)/12);
+    const sample37=profile37(instrument,root,layer)
+    const sustained=/violin|viola|cello|contrabass|string_ensemble|flute|clarinet|oboe|bassoon|horn|trumpet|trombone/.test(instrument);
+    if(!sustained||buffer.duration<=.6)oscillator.buffer=buffer;oscillator.playbackRate.value=2**((note.midi-root)/12);
     const now=Math.max(this.context.currentTime,scheduledTime??this.context.currentTime)+Math.max(0,delay);
     filter.type='lowpass';filter.frequency.value=10000;filter.Q.value=.45;
     // The recording supplies the attack and timbre; gain only smooths each
@@ -108,20 +110,41 @@ export class ScorePlayer {
     // narrow band — velocity .3 and .95 came out within 2 dB of each other, so
     // written and modelled dynamics were inaudible. A low floor with a slightly
     // steeper curve restores roughly 14 dB between ppp and fff.
-    const level=(.04+Math.pow(velocity,1.5)*.72)*(note.gainScale||1)*sourceGain(instrument)*(this.mixGain||1);
-    const sustained=/violin|viola|cello|contrabass|string_ensemble|flute|clarinet|oboe|bassoon|horn|trumpet|trombone/.test(instrument);
+    const level=(.04+Math.pow(velocity,1.5)*.72)*(note.gainScale||1)*sourceGain(instrument)*sample37[0]*(this.mixGain||1);
+
     if(sustained&&buffer.duration>.6){
-      oscillator.loop=true;
-      // Keep the recorded attack, then hold the stable middle of the sample.
-      const channel=buffer.getChannelData(0),rate=buffer.sampleRate;
-      const crossing=seconds=>{const center=Math.floor(seconds*rate),radius=Math.min(1200,Math.floor(rate*.025));let best=center,value=Infinity;for(let i=Math.max(1,center-radius);i<Math.min(channel.length-1,center+radius);i++){if(channel[i-1]<=0&&channel[i]>0&&Math.abs(channel[i])<value){best=i;value=Math.abs(channel[i]);}}return best/rate;};
-      oscillator.loopStart=crossing(buffer.duration*.28);oscillator.loopEnd=crossing(buffer.duration*.65);
+       const loop=naturalLoop35(this.context,buffer,sample37)
+       oscillator.buffer=loop.audio;oscillator.loop=true
+       oscillator.loopStart=loop.start;oscillator.loopEnd=loop.end
+     }
+    const bow=/violin|viola|cello|string_ensemble|contrabass/.test(instrument)
+    const length=Math.max(.04,sourceBeat==null?Number(note.duration||1)*60/(this.bpm||96):this.scheduledTime(endBeat)-now)
+    const line=sustained?phrasing36(this,note,sourceBeat,length):null
+    const reed=/oboe|clarinet|bassoon/.test(instrument)
+    const attack=sustained?Math.min(length*.28,(line.link?(bow?.041:.026):(bow?.078:reed?.041:.055))*(1.15-.66*velocity)):.004
+    if(sustained){
+     const peak=Math.min(this.context.sampleRate*.43,(bow?3900:reed?3400:3700)+velocity*6400+(note.midi-60)*23)
+     filter.Q.value=.38
+     filter.frequency.setValueAtTime(peak*(bow?.67:.78),now)
+     filter.frequency.linearRampToValueAtTime(peak,now+attack)
+     filter.frequency.setTargetAtTime(peak*(bow?.81:.87),now+attack,Math.min(.29,length*.35))
     }
-    const attack=sustained?.035:.004;
-    gain.gain.setValueAtTime(0,now);gain.gain.linearRampToValueAtTime(level,now+attack);
+    gain.gain.setValueAtTime(0,now);if(sustained){gain.gain.linearRampToValueAtTime(level*.16,now+attack*.24);gain.gain.linearRampToValueAtTime(level*.83,now+attack*.7)}
+    gain.gain.linearRampToValueAtTime(level,now+attack);
     // A short, velocity-dependent settling of the hammer attack sounds less clipped.
-    gain.gain.setTargetAtTime(level*.88,now+attack,.028);
-    oscillator.connect(filter);filter.connect(gain);gain.connect(this.partBus(note.part||(note.percussion||note.instrument==='drums'?'drums':'default')));oscillator.start(now);
+    if(sustained&&this.expressive){
+      const bodyLevel=level*line.shape
+      const settle=now+attack+Math.min(.095,length*.18)
+      gain.gain.linearRampToValueAtTime(bodyLevel*(line.link?.93:.86),settle)
+      if(length>.38){
+       const peakTime=now+length*(bow?.58:.5)
+       gain.gain.linearRampToValueAtTime(bodyLevel*(bow?1.055:1.015),peakTime)
+       gain.gain.linearRampToValueAtTime(bodyLevel*(line.tail?.62:line.join?.9:.79),now+length*.9)
+       filter.frequency.linearRampToValueAtTime((bow?4900:4300)+velocity*4700,peakTime)
+       filter.frequency.linearRampToValueAtTime((bow?3900:3350)+velocity*3850,now+length*.92)
+      }
+    }else gain.gain.setTargetAtTime(level*(sustained?(bow?.94:.89):.88),now+attack,sustained?Math.min(.21,length*.28):.028);
+    oscillator.connect(filter);filter.connect(gain);gain.connect(this.partBus(note.part||(note.percussion||note.instrument==='drums'?'drums':'default')));oscillator.start(now,sample37[1]/1000+(line?.offset||0));
     // Let long tones sing while short notes release a little early, as a
     // pianist does between phrases. The written duration remains unchanged.
     const articulation=note.duration<.45?.93:note.duration>2?1.015:1;
@@ -129,7 +152,11 @@ export class ScorePlayer {
     const voice={oscillator,gain,layer,level,endBeat:instrument==='drums'?endBeat+4:releaseBeat};this.voices.add(voice);
     voice.startTime=now;
     const releaseTime=instrument==='drums'?now+Math.min(3,buffer.duration/oscillator.playbackRate.value):Math.max(now+.025,this.scheduledTime(releaseBeat));
-    gain.gain.setTargetAtTime(.0001,releaseTime,instrument==='drums'?.08:.06);
+    if(sustained&&this.expressive){
+      const lead=line.repeat?Math.min(.068,length*.18):line.tail?Math.min(.065,length*.09):.004
+      const fade=line.join?(bow?.043:.029):line.repeat?.015:line.tail?(bow?.07:.048):.03
+      gain.gain.setTargetAtTime(.0001,Math.max(now+attack,releaseTime-lead),fade)
+    }else gain.gain.setTargetAtTime(.0001,releaseTime,instrument==='drums'?.08:bow?.092:sustained?.071:.06);
     oscillator.stop(releaseTime+.5);
     oscillator.onended=()=>{oscillator.disconnect();filter.disconnect();gain.disconnect();this.voices.delete(voice);};
   }
@@ -190,7 +217,7 @@ export class ScorePlayer {
         const velocity=this.expressive?Math.max(.14,Math.min(.92,(midiVelocity??note.generatedVelocity??modelVelocity??(note.expression?.velocity||.6)*(event.breath?.95:1)*human)*(midiVelocity!==null?1:melodicBoost*pulseAccent*accompaniment))):.72;
         // A generated performance may colour the touch, but it must never move
         // the written onset or duration. This preserves accompaniment rhythm.
-        this.sound(note,event.beat+note.duration,velocity,0,audibleAt);
+        this.sound(note,event.beat+note.duration,velocity,0,audibleAt,event.beat);
       }
     }
     if(this.beat>=this.totalBeats){this.pause();this.beat=this.totalBeats;this.onEnd();}
@@ -230,4 +257,65 @@ export class ScorePlayer {
     this.nextPulse=Math.ceil(this.beat-.0001);
     this.onUpdate({beat:this.beat,index:this.displayIndex(this.beat),totalBeats:this.totalBeats,playing:true});
   }
+}
+
+const loopCache35=new WeakMap()
+function naturalLoop35(context,buffer,sample37){
+ const hit=loopCache35.get(buffer)
+ if(hit)return hit
+ const {sampleRate:rate,length:N,numberOfChannels:channels}=buffer
+ const calibrated=sample37[2]>0&&sample37[3]*rate/100<N-rate*.04
+ const start=calibrated?Math.round(rate*sample37[2]/100):Math.floor(N*.29),center=calibrated?Math.round(rate*sample37[3]/100):Math.floor(N*.65),fade=Math.min(Math.round(rate*.062),Math.floor(N*.095))
+ const data=Array.from({length:channels},(_,i)=>buffer.getChannelData(i))
+ let end=center,best=-Infinity
+ // Use the same pair of phase-aligned points for all channels.
+ const span=Math.min(Math.floor(rate*.018),Math.floor(N*.06))
+ for(let p=center-span;p<center+span;p++){
+  if(data[0][p-1]>0||data[0][p]<=0)continue
+  let xy=0,xx=1e-12,yy=1e-12
+  for(const src of data)for(let j=-fade;j<0;j+=7){
+   const a=src[start+j],b=src[p+j];xy+=a*b;xx+=a*a;yy+=b*b
+  }
+  const score=2*xy/(xx+yy)
+  if(score>best){best=score;end=p}
+ }
+ const audio=context.createBuffer(channels,end,rate)
+ for(let c=0;c<channels;c++){
+  const dst=audio.getChannelData(c),src=data[c];dst.set(src.subarray(0,end))
+  for(let i=0;i<fade;i++){
+   const f=.5-.5*Math.cos(Math.PI*i/(fade-1))
+   const scale=1/Math.sqrt(1-2*f*(1-f)*(1-Math.max(0,best)))
+   dst[end-fade+i]=scale*((1-f)*src[end-fade+i]+f*src[start-fade+i])
+  }
+ }
+ const result={audio,start:start/rate,end:end/rate};loopCache35.set(buffer,result);return result
+}
+
+// Inspect only the current part and voice. Preserve the written start and stop grid.
+function phrasing36(player,note,beat,seconds){
+ const events=player.score?.events||[],i=player.next-1
+ const plain={link:false,join:false,repeat:false,tail:false,shape:1,offset:0}
+ if(!player.expressive||events[i]?.beat!==beat||note.percussion||note.expression?.staccato)return plain
+ const lane=n=>n.part===note.part&&n.voice===note.voice&&n.staff===note.staff&&n.instrument===note.instrument
+ const near=(step)=>{
+  for(let j=i+step;j>=0&&j<events.length&&Math.abs(i-j)<48;j+=step){
+   const e=events[j]
+   if(step>0&&e.beat>beat+note.duration+.2)break
+   if(step<0&&e.beat<beat-12)break
+   let match=null
+   for(const n of e.notes)if(lane(n)&&(!match||Math.abs(n.midi-note.midi)<Math.abs(match.midi-note.midi)))match=n
+   if(match)return {n:match,e}
+  }
+ }
+ const before=near(-1),after=near(1)
+ const gap=Math.min(.085,note.duration*.16)
+ const from=before&&!before.e.breath&&!before.n.expression?.staccato&&Math.abs(before.e.beat+before.n.duration-beat)<=gap
+ const to=after&&!events[i].breath&&!after.n.expression?.staccato&&Math.abs(beat+note.duration-after.e.beat)<=gap
+ const link=!!from&&Math.abs(before.n.midi-note.midi)<=7&&before.n.midi!==note.midi
+ const join=!!to&&Math.abs(after.n.midi-note.midi)<=7&&after.n.midi!==note.midi
+ const repeat=!!to&&after.n.midi===note.midi
+ const rise=link?Math.max(-1,Math.min(1,(note.midi-before.n.midi)/5)):0
+ const tail=!to&&seconds>.21
+ const shape=(link?.96:1.015)*(1+.065*rise)*(tail?.955:1)
+ return {link,join,repeat,tail,shape,offset:link?Math.min(.06,seconds*.17):0}
 }

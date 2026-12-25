@@ -33,20 +33,25 @@ async function requestAI(payload,onEvent,signal){
  // 重试只看「是不是连接/上游出问题」：HTTP 5xx（模型或网关临时不可用）、真正的传输错误
 // （fetch 抛 TypeError/AbortError/TimeoutError、连接重置等）。不再靠匹配中文报错文案决定。
 const isConnectionError=error=>(error?.status&&error.status>=500)||['TypeError','AbortError','TimeoutError','SyntaxError'].includes(error?.name)||/failed to fetch|load failed|network|connection|timeout|timed?out|abort|reset|econn|socket|断线|连接/i.test(error?.message||'');
- const deadline=signal||AbortSignal.timeout(300000);
+ const deadline=signal||AbortSignal.timeout(180000)
+ let received='',proposed=false
+ const notify=onEvent||(()=>{})
+ onEvent=e=>{if(e.type==='delta')received+=e.text||'';if(e.type==='action')proposed=true;if(e.type==='reset')received='';notify(e)}
+ const body=JSON.stringify({...payload,stream:true})
+ if(new Blob([body]).size>2097152)throw Error('当前对话内容已超过服务上限，请新建对话。')
  try{
-  const response=await fetch('/api/workspace-ai',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...payload,stream:true}),signal:deadline});
+  const response=await fetch('/api/workspace-ai',{method:'POST',headers:{'Content-Type':'application/json'},body,signal:deadline});
   if(!response.ok){const data=await response.json().catch(()=>({}));const e=Error(data.error||('AI 服务返回 HTTP '+response.status));e.status=response.status;throw e;}
   if(!response.body?.getReader)throw new TypeError('此浏览器未提供流式响应');
   const reader=response.body.getReader(),decoder=new TextDecoder();let buffer='',result=null;
-  const consume=line=>{if(!line.trim())return;const event=JSON.parse(line);if(event.type==='error')throw Error(event.text);if(event.type==='result')result=event;else onEvent(event);};
+  const consume=line=>{if(!line.trim())return;const event=JSON.parse(line);if(event.type==='error'){const err=Error(event.text);err.remote=true;throw err};if(event.type==='result')result=event;else onEvent(event);};
   for(;;){const {value,done}=await reader.read();buffer+=decoder.decode(value||new Uint8Array(),{stream:!done});const lines=buffer.split('\n');buffer=lines.pop();for(const line of lines)consume(line);
    // ★ 关键修复（2026-10-11）：以前只在 done（连接关闭）时跳出。实测浏览器里这条流迟迟不关闭，
    //   reader.read() 一直挂着 → requestAI 永不返回 → runActions 永远不执行（谱面/速度/静音全没反应），
    //   且 busy 永久卡住，后续每句都只能「先排队」。result 事件就是这条流的终点，收到即可收工。
    if(result&&!result.partial){try{void reader.cancel();}catch{}buffer='';break;}
    if(done){consume(buffer);break;}}
-  if(!result)throw new TypeError('连接已结束，但操作方案未接收完整');
+  if(!result||result.partial)throw new TypeError('连接已结束，但操作方案未接收完整');
   if(!payload.emptyRecovery&&!result.actions?.length&&/这一轮模型没有返回可用内容|不确定你想让我执行哪一步/.test(result.reply||'')){
    onEvent?.({type:'status',text:'正在保留原要求，重新核对可执行步骤'});
    const original=[...payload.messages||[]].reverse().find(m=>m.role==='user')?.content||'';
@@ -55,13 +60,17 @@ const isConnectionError=error=>(error?.status&&error.status>=500)||['TypeError',
   return result;
  }catch(error){
   // 用户主动关掉对话时中止的请求，不要当成「连接中断」去重试 —— 那会在后台白跑两次。
-  if(signal?.aborted)throw error;
-  if(!isConnectionError(error))throw error;
-  onEvent({type:'reset'});onEvent({type:'status',text:'AI 连接中断，正在改用完整响应重新获取操作方案；尚未执行任何操作…'});
-  for(let attempt=0;attempt<3;attempt++){
-   try{const response=await fetch('/api/workspace-ai',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...payload,stream:false}),signal:AbortSignal.timeout(180000)});const data=await response.json().catch(()=>({}));if(!response.ok){const e=Error(data.error||('AI 服务返回 HTTP '+response.status));e.status=response.status;throw e;}onEvent({type:'delta',text:data.reply||''});return data;}
-   catch(next){if(signal?.aborted)throw next;if(!isConnectionError(next))throw next;if(attempt===1)throw Error('AI 服务连接连续中断，流式和完整响应均未成功。自动重连已尝试两次，尚未执行操作；请检查当前网址的服务或 FRP 隧道是否在线。');await wait(800);}
+  if(deadline.aborted)throw error
+  if(received||proposed){
+   const e=Error('回答未完整送达，已保留收到的内容，本轮未执行操作。');e.partialText=received;throw e
   }
+  if(error.remote||!isConnectionError(error))throw error
+  notify({type:'status',text:'正在恢复连接…'})
+  await wait(280)
+  const r=await fetch('/api/workspace-ai',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...payload,stream:false}),signal:deadline})
+  const data=await r.json()
+  if(!r.ok||data.error||data.partial||(!data.reply&&!data.actions?.length))throw Error(data.error||'服务未返回完整答复')
+  return data
  }
 }
 function init(){
@@ -150,7 +159,7 @@ const labels={classroom:'控制音乐课堂',create_classroom:'生成课程与�
 const PANELS=['library','play','arrange','tasks'];
 // 模型常把面板写成中文名或别名（「演奏」「任务中心」）。以前认不出来就一律退回曲库，
 // 于是「切换到演奏」会跳到曲库——看着像执行了，其实跑偏。这里先归一，认不出才退回曲库。
-const PANEL_ALIAS={library:'library',曲库:'library',乐谱库:'library',乐谱:'library',play:'play',演奏:'play',播放:'play',弹奏:'play',arrange:'arrange',改编:'arrange',tasks:'tasks',任务:'tasks',任务中心:'tasks'};
+const PANEL_ALIAS={classroom:'classroom',课堂:'classroom',library:'library',曲库:'library',乐谱库:'library',乐谱:'library',play:'play',演奏:'play',播放:'play',弹奏:'play',arrange:'arrange',改编:'arrange',tasks:'tasks',任务:'tasks',任务中心:'tasks'};
 const panelValue=value=>PANEL_ALIAS[String(value??'').trim().toLowerCase()]||'library';
 const KNOWN_TYPES=new Set(['classroom','create_classroom','practice_plan','configure_arrangement','view','solo_group','choose_scores','panel','search','open','chords','score_report','seek_measure','play','pause','stop','solo','mute','unmute','set_tempo','set_metronome','set_instrument','set_arrangement','generate_arrangement','skill_search','web_search','set_part_volume','set_loop','set_range','tempo_curve','export_score','print_score','practice_score','edit_score']);
 // 乐谱精准编辑（SeraEdit）：以前这些意图被 UNSUPPORTED_EDIT_RE 判为「做不到」如实拒答，
@@ -233,17 +242,22 @@ async function verifyAction(a,before){
  for(let i=0;i<12;i++){await wait(60);if(changed())return true;}
  return false;
 }
- let libraryRefresh=null;
+ let libraryRefresh=null,coldRead=null
+ function libraryForTurn(){
+ if(window.cloudLibrarySnapshot?.scores)return readCloudLibrary()
+ if(!coldRead)coldRead=readCloudLibrary().finally(()=>coldRead=null)
+ return Promise.race([coldRead,wait(/曲库|找|搜索|曲目|推荐|打开|播放|曲谱|作品/.test(lastUserText)?3500:250).then(()=>({scores:[],degraded:true}))])
+ }
  async function readCloudLibrary(){
   const cached=window.cloudLibrarySnapshot;
   if(cached?.scores){
    if(Date.now()-cached.saved>=60000&&!libraryRefresh){
-    libraryRefresh=fetch('/api/scores',{signal:AbortSignal.timeout(25000)}).then(async r=>{if(!r.ok)throw Error('曲库刷新失败');const data=await r.json();if(Array.isArray(data.scores))window.cloudLibrarySnapshot={scores:data.scores,saved:Date.now()};}).catch(error=>console.warn('[AI] 后台刷新曲库失败',error)).finally(()=>libraryRefresh=null);
+    libraryRefresh=fetch('/api/scores',{signal:AbortSignal.timeout(55000)}).then(async r=>{if(!r.ok)throw Error('曲库刷新失败');const data=await r.json();if(Array.isArray(data.scores))window.cloudLibrarySnapshot={scores:data.scores,saved:Date.now()};}).catch(error=>console.warn('[AI] 后台刷新曲库失败',error)).finally(()=>libraryRefresh=null);
    }
    return {scores:cached.scores};
   }
   try{
-   const response=await fetch('/api/scores',{priority:'high',signal:AbortSignal.timeout(25000)});
+   const response=await fetch('/api/scores',{priority:'high',signal:AbortSignal.timeout(55000)});
    if(!response.ok)throw Error('曲库读取失败');
    const data=await response.json();window.cloudLibrarySnapshot={scores:data.scores,saved:Date.now()};return data;
   }catch(error){
@@ -255,7 +269,7 @@ async function verifyAction(a,before){
    return {scores:[],degraded:true};
   }
  }
- function readLiveContext(){return Promise.race([new Promise(resolve=>document.dispatchEvent(new CustomEvent('ai-workspace-context',{detail:{resolve}}))),new Promise((_,reject)=>setTimeout(()=>reject(Error('播放工作区尚未响应，请关闭并重新打开 AI')),3000))]);}
+ function readLiveContext(){return Promise.race([new Promise(resolve=>document.dispatchEvent(new CustomEvent('ai-workspace-context',{detail:{resolve}}))),new Promise(resolve=>setTimeout(()=>resolve({unavailable:true}),650))]);}
  async function currentScoreId(){try{const live=await readLiveContext();return live?.currentId||null;}catch(e){return null;}}
 // ★ 把**当前控件值**一起发给模型。CONTROLS 只是「能做哪些事」的能力清单，**不含任何当前值**，
 //   于是「快一点 / 慢一点 / 太吵了」这类**相对**指令模型没有基准，只能反问或瞎猜一个绝对
@@ -268,7 +282,17 @@ function currentSettings(){
 // ★ 全站**唯一**的 context 构造入口。主流程以前在别处手工拼了第二份（漏了 settings），
 //   于是「快一点 / 慢一点」的基准永远到不了后端 —— 长流程 #29 的波动就是这么来的。
 //   以后要加 context 字段**只改这里**，不要再手工拼一份。
-async function workspaceContext(extra,onProgress=()=>{}){const [data,live,classroom]=await Promise.all([readCloudLibrary(),readLiveContext(),new Promise(resolve=>{const timer=setTimeout(()=>resolve({status:'not-loaded'}),300);document.dispatchEvent(new CustomEvent('ai-classroom-context',{detail:{resolve:value=>{clearTimeout(timer);resolve(value)}}}));})]);onProgress('正在读曲库，共 '+(data.scores?.length||0)+' 首');onProgress(live.currentId?'正在读当前打开的曲谱、播放位置和练习记录':'当前没有打开云曲谱，只能按曲库里的条件回答');return {...libraryContext(data.scores),...live,classroom,agentCapabilities:{classroom:classroomOperations,workspace:[...KNOWN_TYPES],execution:'只操作已注册能力，读取真实状态，不生成任意脚本。'},panel:document.body.dataset.workspace,arrangementCapabilities:arrangementCapabilities(),tasks:taskContext(),language:document.documentElement.lang,controls:CONTROLS,settings:currentSettings(),parts:parts(),current:document.querySelector('#score-title')?.textContent,...extra};}
+function contextTasks(extra){
+ const wantsTasks=/任务|进度|后台|失败|完成了吗|生成好|队列|还要多久|重试|继续生成|作业|之前生成|上次生成|打开.*课堂|task|progress/i.test(lastUserText)
+ if(!wantsTasks&&document.body.dataset.workspace!=='tasks')return {items:[],notRequested:true}
+ const state=taskContext(),rows=state.items||[],counts={}
+ for(const r of rows)counts[r.status]=(counts[r.status]||0)+1
+ const relevant=rows.filter(r=>r.title&&lastUserText.includes(r.title)||r.id&&lastUserText.includes(r.id))
+ const active=rows.filter(r=>['running','queued','pending','generating','processing'].includes(r.status))
+ const subset=[...new Set([...relevant,...active,...rows.slice(-16),...rows.slice(0,16)])].slice(0,64)
+ return {...state,total:rows.length,counts,partial:rows.length>subset.length,items:subset.map(r=>({...r,stage:String(r.stage||'').slice(0,180)}))}
+}
+async function workspaceContext(extra,onProgress=()=>{}){const [data,live,classroom]=await Promise.all([libraryForTurn(),readLiveContext(),new Promise(resolve=>{const timer=setTimeout(()=>resolve({status:'not-loaded'}),300);document.dispatchEvent(new CustomEvent('ai-classroom-context',{detail:{resolve:value=>{clearTimeout(timer);resolve(value)}}}));})]);onProgress('正在读曲库，共 '+(data.scores?.length||0)+' 首');onProgress(live.currentId?'正在读当前打开的曲谱、播放位置和练习记录':'当前没有打开云曲谱，只能按曲库里的条件回答');return {...libraryContext(data.scores),libraryPending:!!data.degraded,...live,classroom,agentCapabilities:{classroom:classroomOperations,workspace:[...KNOWN_TYPES],execution:'只操作已注册能力，读取真实状态，不生成任意脚本。'},panel:document.body.dataset.workspace,arrangementCapabilities:arrangementCapabilities(),tasks:contextTasks(extra),language:document.documentElement.lang,controls:CONTROLS,settings:currentSettings(),parts:parts(),current:document.querySelector('#score-title')?.textContent,...extra};}
  async function repairActions(failed,error,completed,pending=[]){line('操作没有完成，正在重新核对曲谱、声部和播放位置…');const context=await workspaceContext();const response=await fetch('/api/workspace-ai',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({messages:historyForModel(),context:{...context,executed:executedActions.slice(-12)},repair:{failed,error:readableNetworkError(error),completed,pending}}),signal:deadline(110000)});const result=await response.json();if(!response.ok)throw Error(result.error);line(result.reply);if(!result.actions?.length)throw Error('重新核对后仍无法完成：'+error.message);return result.actions;}
  async function runActions(actions,summary=''){if(!actions.length)return false;actions=[...actions];let repairCount=0;const failedStates=new Set();const completed=[];awaitingUser=false;await close();inActionPhase=true;document.body.classList.add('ai-executing');trigger.setAttribute('aria-busy','true');taskPercent=0;taskProgress(0,'准备操作');try{for(let i=0;i<actions.length;i++){const a=actions[i];taskProgress(i/actions.length*100,labels[a.type]||'正在操作');const snapBefore=snapshot();try{const outcome=await action(a,p=>taskProgress((i+p)/actions.length*100,labels[a.type]||'正在操作'));if(outcome!=='skipped'&&!await verifyAction(a,snapBefore)){throw Error((labels[a.type]||'这一步')+'未通过执行后校验；请读取最新状态，修订尚未完成的操作');}}catch(error){if(a.type==='practice_plan'||(a.type==='chords'&&/没有钢琴声部/.test(error.message)))throw error;const signature=JSON.stringify(a)+'|'+error.message;if(repairCount>=2||failedStates.has(signature))throw error;failedStates.add(signature);repairCount++;const pending=actions.slice(i+1),replacement=await repairActions(a,error,completed,pending);const planned=new Set(replacement.map(x=>JSON.stringify(x)));const remaining=[...replacement,...pending.filter(x=>!planned.has(JSON.stringify(x)))];if(!remaining.length)throw Error('修复方案没有可执行步骤');actions.splice(i,actions.length-i,...remaining);i--;continue;}completed.push(a);if(tourOwned)tourActions.push({...a});executedActions.push({type:a.type,value:a.value});if(executedActions.length>30)executedActions=executedActions.slice(-30);taskProgress((i+1)/actions.length*100,labels[a.type]||'正在操作');}taskProgress(100,'已完成');await wait(reduced()?0:350);}catch(error){trigger.classList.add('task-failed');throw error;}finally{inActionPhase=false;document.body.classList.remove('ai-executing');trigger.disabled=false;trigger.removeAttribute('aria-busy');}
  // ★ 操作已经做完（比如已经在自动演奏）就把面板收回，不挡着谱面；只有还需要用户拍板
@@ -276,8 +300,6 @@ async function workspaceContext(extra,onProgress=()=>{}){const [data,live,classr
  if(awaitingUser){await showResults();return true;}
  settle(summary||('已完成：'+[...new Set(completed.map(a=>labels[a.type]||a.type))].join('、')));
  return false;}
-
-
  let layoutFrame=0;
  function visibleLayout(){const v=window.visualViewport;const width=v?.width||innerWidth,height=v?.height||innerHeight,left=v?.offsetLeft||0,top=v?.offsetTop||0;const w=Math.min(560,width-32);return {width:w,left:left+(width-w)/2,top:top+height-74,height};}
  // ★ Bug B 兜底（2026-10-11）：用户明确说「打开/播放《X》」，AI 也回了「已打开/准备《X》」，
@@ -421,6 +443,15 @@ const CONTROLS=[
 
  function offerWebSearch(query){awaitingUser=true;webSearchCard({query,log,onSearch:async value=>{await runActions([{type:'web_search',value}]);}});}
  async function action(a,onProgress=()=>{}){
+  const target=({play:'#play',panel:a.type==='panel'?'.workspace-nav [data-panel="'+CSS.escape(String(panelValue(a.value)))+'"]':null,configure_arrangement:'#arrangement-workspace',practice_plan:'#rehearse26',view:'#sheet-scroll'})[a.type]
+  if(target&&!matchMedia('(prefers-reduced-motion: reduce)').matches){
+   const el=document.querySelector(target)
+   if(el?.getClientRects().length){
+    if(a.type!=='panel')el.scrollIntoView({behavior:'smooth',block:'center'})
+    await new Promise(r=>setTimeout(r,a.type==='panel'?80:400))
+    await el.animate([{scale:1},{scale:.97},{scale:1}],{duration:240}).finished.catch(()=>{})
+   }
+  }
  if(tourOwned&&tourPolicy.localOnly&&a.type==='web_search'){line('本轮只查本地曲库，已将联网提议改为本地检索。');a.type='search';a.value=tourPolicy.localQuery;}
  if(tourOwned&&['generate_arrangement','export_score','print_score'].includes(a.type))throw Error('本段只演示查看和操作，不自动生成、导出或打印');
  // 删除/清空/覆盖云曲库的动作：明确回绝，且**不要**走「重新核对」——
@@ -508,21 +539,25 @@ const CONTROLS=[
    if(item.evidence)button.title=item.evidence;button.onclick=()=>{if(busy)return;selectedScoreId=item.id;input.value=lastUserText;form.requestSubmit();};log.append(button);}return;}
 
   // 已经站在目标面板上就别再点一遍：省掉 650ms 的聚光动画，也不会被回读当成「没生效」。
-  if(a.type==='panel'){const value=panelValue(a.value);if(document.body.dataset.workspace===value)return;const el=document.querySelector(`.workspace-nav [data-panel="${value}"]`);await spotlight(el);el?.click();return;}
+  if(a.type==='panel'){const value=panelValue(a.value);if(value==='arrange'){document.querySelector('[data-panel=play]')?.click();document.querySelector('.arrangement-menu').open=true;return}if(document.body.dataset.workspace===value)return;const el=document.querySelector(`.workspace-nav [data-panel="${value}"]`);await spotlight(el);el?.click();return;}
   if(a.type==='search'){
    awaitingUser=true;onProgress(.05);await action({type:'panel',value:'library'});onProgress(.12);
    const terms=String(a.value||'').trim();
    if(!terms){line('你想找哪一首？说个曲名或歌手，我就去曲库里翻。');return;}
+   const ctrl=new AbortController(),tour={signal:ctrl.signal,fraction:0}
+   document.dispatchEvent(new CustomEvent('search-tour33',{detail:tour}))
+   let hits=[]
+   try{
    const catalog=(await readCloudLibrary()).scores||[];onProgress(.25);
    const exactTitle=value=>String(value||'').normalize('NFKC').toLocaleLowerCase().replace(/[\s《》「」]/g,'');
-   let hits=catalog.filter(item=>exactTitle(item.title)===exactTitle(terms));
+   hits=catalog.filter(item=>exactTitle(item.title)===exactTitle(terms));
    if(!hits.length){
     const response=await fetch('/api/scores/search',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({query:terms,stream:true,scores:catalog.map(({id,title})=>({id,title}))}),signal:deadline(180000)});
     if(!response.ok){const failed=await response.json();throw Error(failed.error||'曲库搜索失败');}
     let result=null;
     if(response.headers.get('Content-Type')?.includes('ndjson')&&response.body?.getReader){
      const reader=response.body.getReader(),decoder=new TextDecoder();let buffer='';
-     const consume=line=>{if(!line.trim())return;const event=JSON.parse(line);if(event.type==='progress'){if(event.total&&event.completed>0){onProgress(.25+.65*event.completed/event.total);}else taskActivity(event.text||'正在检索曲库');if(event.text)taskReport({detail:event.text});}if(event.type==='result')result=event;};
+     const consume=line=>{if(!line.trim())return;const event=JSON.parse(line);if(event.type==='progress'){if(event.total&&event.completed>0){tour.fraction=event.completed/event.total;onProgress(.25+.65*tour.fraction);}else taskActivity(event.text||'正在检索曲库');if(event.text)taskReport({detail:event.text});}if(event.type==='result')result=event;};
      // ★ 同 Bug7（2026-10-11）：result 事件才是这条流的终点，不能只等 done（连接关闭）。
 //   否则结果早收到了、循环却还挂着，整段卡到外层 deadline。
 for(;;){const {value,done}=await reader.read();buffer+=decoder.decode(value||new Uint8Array(),{stream:!done});const lines=buffer.split('\n');buffer=lines.pop();for(const line of lines)consume(line);if(result&&!result.partial){try{void reader.cancel();}catch{}buffer='';break;}if(done){consume(buffer);break;}}
@@ -531,6 +566,7 @@ for(;;){const {value,done}=await reader.read();buffer+=decoder.decode(value||new
     const ids=new Set(result.ids||[]);hits=catalog.filter(item=>ids.has(item.id));if(result.warning)line(result.warning);
 
    }
+   }finally{ctrl.abort()}
    onProgress(.95);
    line(hits.length?'找到 '+hits.length+' 首相关曲谱，请选择：':'曲库里没有找到，要在网上查找吗？');
    if(!hits.length)offerWebSearch(terms);
@@ -659,7 +695,16 @@ for(;;){const {value,done}=await reader.read();buffer+=decoder.decode(value||new
  //   requests 超时是 (5, 90)，它到点会回一句准确的「SUPERTANG AI 暂时没有响应，请稍后重试。」
  //   以前前端也是 90s，两边撞在一起，前端先 abort —— 用户看到的是
  //   「请求等待超时或连接被中止…请检查外网隧道连接」，把模型没响应错怪到隧道上。
- try{const context=await workspaceContext({executed:executedActions.slice(-12),selectionId:selectedScoreId,practiceRequest},streamStatus);practiceRequest=false;selectedScoreId=null;const result=await requestAI({messages:historyForModel(),context},event=>{if(event.type==='reset'){const partial=log.querySelector('.ai-streaming-text');reveal.cancel();partial?.remove();reveal=characterStream();receiving=false;if(!status.isConnected)log.append(status);}if(event.type==='status'){streamStatus(event.text);taskReport({detail:event.text});}if(event.type==='action'){streamStatus(event.label);taskReport({detail:event.label});}if(event.type==='delta'&&event.text){receiving=true;stopWaitClock();reveal.push(event.text);}},deadline(200000));clearInterval(statusTimer);stopWaitClock();status.remove();await reveal.finish(String(result.reply||''));logLatency(result,requestStart);messages.push({role:'assistant',content:result.reply});await runActions(result.actions||[],result.reply);
+ try{
+ const theory=/解释|什么是|是什么意思|含义|区别|举例|乐理|如何理解|怎么理解/.test(text)&&!/这首|本曲|当前|这份|刚才|这段|第.{1,4}小节|曲库|查询|任务|搜索|打开|播放|课堂|这页|谱面|选中|上面|本段/.test(text)&&!selectedScoreId&&!practiceRequest
+ const fast=/^(?:请|帮我|请帮我)?(?:把|将)?(?:演奏)?(?:速度|节拍速度|bpm)\s*(?:调到|调为|改为|设为|设置为|设置到|调整为|调整到|改成|到)?\s*(\d{2,3})\s*(?:bpm)?[。！!]?$/i.exec(text)
+ const direct=fast&&+fast[1]>=30&&+fast[1]<=240&&!practiceRequest&&!selectedScoreId
+ const context=direct?null:theory?{panel:document.body.dataset.workspace,language:document.documentElement.lang}:await workspaceContext({executed:executedActions.slice(-12),selectionId:selectedScoreId,practiceRequest},streamStatus);practiceRequest=false;selectedScoreId=null;const result=direct?await (async()=>{
+ const target=Number(fast[1])
+ await applyTempo(target)
+ if(+document.querySelector('#tempo').value!==target)throw Error('当前演奏状态不允许修改速度。')
+ return {reply:'当前速度为 '+target+' BPM。',actions:[]}
+ })():await requestAI({messages:historyForModel(),context},event=>{if(event.type==='reset'){const partial=log.querySelector('.ai-streaming-text');reveal.cancel();partial?.remove();reveal=characterStream();receiving=false;if(!status.isConnected)log.append(status);}if(event.type==='status'){streamStatus(event.text);taskReport({detail:event.text});}if(event.type==='action'){streamStatus(event.label);taskReport({detail:event.label});}if(event.type==='delta'&&event.text){receiving=true;stopWaitClock();reveal.push(event.text);}},deadline(200000));clearInterval(statusTimer);stopWaitClock();status.remove();await reveal.finish(String(result.reply||''));logLatency(result,requestStart);messages.push({role:'assistant',content:result.reply});await runActions(result.actions||[],result.reply);
  // ★ Bug B 兜底：用户明确点名「打开/播放《X》」但谱面没切过去时，自动补开（见 ensureScoreOpened）。
  const autoOpened=await ensureScoreOpened(text,result.reply);
  // ★ 新增（2026-10-11，QA 报告「只答应不给动作」）：模型只回话、**不给任何动作**时，若回复
@@ -674,7 +719,7 @@ for(;;){const {value,done}=await reader.read();buffer+=decoder.decode(value||new
   // 用户自己关掉对话、或按了停止：静默收尾，不要把对话重新弹开（showResults 会 showModal）。
   catch(error){
    if(userClosed||cancelledByUser){const stopped=cancelledByUser;userClosed=false;cancelledByUser=false;reveal.cancel();clearInterval(statusTimer);status.remove();if(stopped){taskReport({status:'cancelled',detail:'已由用户停止',result:taskLines.join('\n\n')});line('已停止这次请求，界面没有变化。');}return;}
-   taskReport({status:'failed',detail:readableNetworkError(error),result:taskLines.join('\n\n')});reveal.cancel();clearInterval(statusTimer);status.remove();line(readableNetworkError(error));await showResults();messages.push({role:'assistant',content:'操作未完成：'+error.message});}
+   if(error.partialText)await reveal.finish(error.partialText);taskReport({status:'failed',detail:readableNetworkError(error),result:taskLines.join('\n\n')});reveal.cancel();clearInterval(statusTimer);status.remove();line(readableNetworkError(error));await showResults();messages.push({role:'assistant',content:'操作未完成：'+error.message});}
   finally{clearInterval(statusTimer);stopWaitClock();clearTimeout(slowHint);clearTimeout(saveTimer);abortCurrent=null;const snapshot=aiTask?{...aiTask}:null;busy=false;dialog.classList.remove('is-thinking');send.textContent='↑';send.setAttribute('aria-label','发送');send.classList.remove('is-cancel');if(snapshot){saveChain=saveChain.catch(()=>{}).then(async()=>{const saved=await fetch('/api/ai-tasks',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(snapshot),signal:AbortSignal.timeout(8000)});if(!saved.ok)throw Error('任务结果未能保存');}).catch(error=>console.warn('AI 任务保存失败',error));}}
 
  };
@@ -701,3 +746,30 @@ for(;;){const {value,done}=await reader.read();buffer+=decoder.decode(value||new
  });
 }
 if(document.querySelector('.workspace-nav'))init();else window.addEventListener('workspace-ready',init,{once:true});
+
+export async function coachReply(s,step,pitches){
+ const live=await new Promise(resolve=>{
+  document.dispatchEvent(new CustomEvent('ai-workspace-context',{detail:{resolve}}))
+  setTimeout(()=>resolve({}),800)
+ })
+ if(live.practiceVersion&&live.practiceVersion!==s.version)throw Error('曲谱已切换')
+ const instrument=s.instruments?.find(x=>x.id===s.instrument)?.name||'当前乐器'
+ const context={...live,panel:'play',current:document.querySelector('#score-title')?.textContent,practiceVersion:s.version,measureNumbers:s.measures,practiceTempo:s.bpm,practiceRange:s.range,language:'zh-CN',controls:['practice_plan']}
+ const text='我正在练'+instrument+'，想听你像坐在我身旁的陪练老师一样指导我。请只看第'+step.start+'到'+step.end+'小节，先用一句自然的口语带我试一遍，告诉我听什么，再给一次能自己检查的办法。针对实际音型和乐器，不要套话、标题、列表、评分或汇报操作。没有实弹证据时不要假装听过。当前速度'+s.bpm+'，谱面摘录格式为[小节,拍位,[[MIDI音高,时值,谱表编号]]]。仅依据摘录说话，不要猜音名、手别或实弹结果。不要复述所有音名。回复控制在90字内。摘录为'+JSON.stringify(pitches.slice(0,14)).slice(0,1050)+'。请附上一个可应用的 practice_plan 动作，方法与回复相符，使用当前曲谱版本，练习范围仅限以上小节。不要执行其他动作。'
+ return requestAI({messages:[{role:'user',content:text}],context},()=>{},AbortSignal.timeout(45000))
+}
+
+export async function suggestEnsemble33(meta,choices){
+ const prompt='我在改编当前曲谱，只建议现有声部的乐器音色。基于速度、音域和织体，从清单挑选 1 到 8 个编号，用 configure_arrangement 动作返回 style 为 custom、programs 数组、drums 布尔值，简短解释音色搭配。不写音符，不生成旋律，不调用其他动作。曲谱统计 '+JSON.stringify(meta)+'。可选编号和乐器 '+JSON.stringify(choices)
+ const live=await new Promise(resolve=>{document.dispatchEvent(new CustomEvent('ai-workspace-context',{detail:{resolve}}));setTimeout(()=>resolve({}),700)})
+ const context={...live,panel:'play',current:meta.title||live.current,language:'zh-CN',controls:['configure_arrangement']}
+ const data=await requestAI({messages:[{role:'user',content:prompt}],context},()=>{},AbortSignal.timeout(55000))
+ const proposal=data.actions?.find(a=>a.type==='configure_arrangement')?.value
+ if(proposal)return typeof proposal==='string'?JSON.parse(proposal):proposal
+ const summary=String(data.reply||'')
+ const obj=summary.match(/\{[^{}]*"programs"[^{}]*\}/)?.[0]
+ if(obj)return JSON.parse(obj)
+ const ids=choices.filter(([id,label])=>label&&summary.includes(label)).sort((a,b)=>b[1].length-a[1].length).filter(([,label],i,all)=>!all.slice(0,i).some(([,l])=>l.includes(label))).map(([id])=>id)
+ if(ids.length&&ids.length<=8)return {programs:ids}
+ return null
+}

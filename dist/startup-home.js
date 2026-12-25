@@ -20,7 +20,7 @@
   const nav=document.createElement('nav');nav.className='workspace-nav';nav.dataset.homeNavigation='true';nav.setAttribute('aria-label','工作区');
   const lens=document.createElement('span');lens.className='nav-lens';lens.setAttribute('aria-hidden','true');nav.append(lens);
   const stage=document.createElement('div');stage.className='workspace-stage';
-  for(const [id,label]of [['library','曲库'],['play','演奏'],['arrange','改编'],['tasks','任务']]){
+  for(const [id,label]of [['library','曲库'],['play','演奏'],['classroom','课堂'],['tasks','任务']]){
    const page=document.createElement('div');page.className='workspace-panel';page.id='workspace-'+id;page.hidden=id!=='library';stage.append(page);
    const button=document.createElement('button');button.textContent=label;button.dataset.panel=id;button.setAttribute('aria-controls',page.id);button.setAttribute('aria-pressed',String(id==='library'));button.disabled=true;nav.append(button);
   }

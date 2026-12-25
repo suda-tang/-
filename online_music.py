@@ -209,6 +209,56 @@ def _netease_album_pic(song):
     return str(album.get('picUrl') or '') if isinstance(album,dict) else ''
 
 
+# ★ 2026-12-21：搜索结果质量过滤——只显示「能播放 + 有歌词」的版本。
+#   用户反馈大量结果点开无法播放 / 只有音乐没歌词。实测网易云 30 首里约一半不合格
+#   （音频外链失效、纯音乐无歌词），酷我本来就干净。并行验证 30 首约 1.8s，可接受。
+def _entry_playable(entry):
+ """试拉音频前 512 字节，确认是真音频流而不是 403/HTML/需登录。"""
+ from ai_web_import import public_url, BROWSER_HEADERS
+ url=str(entry.get('audio') or '')
+ if not url:return False
+ try:
+  public_url(url)
+  headers=dict(BROWSER_HEADERS);headers['Referer']=entry.get('source') or SEARCH_BASE
+  headers['Range']='bytes=0-512'
+  for _ in range(6):
+   r=requests.get(url,headers=headers,stream=True,allow_redirects=False,timeout=(3,8))
+   if r.is_redirect:
+    target=r.headers.get('Location');r.close()
+    if not target:return False
+    url=urljoin(url,target);continue
+   ok=r.status_code in (200,206) and r.headers.get('Content-Type','').lower().startswith('audio/')
+   r.close();return ok
+  return False
+ except Exception:return False
+
+
+def _entry_has_lyric(entry):
+ """确认至少有一行可显示歌词；纯音乐/平台未收录判 False。"""
+ platform=entry.get('platform') or ''
+ if platform=='kuwo':
+  rid=_kuwo_rid_of(entry)
+  if rid:
+   try:
+    if _kuwo_lyric(rid):return True
+   except Exception:pass
+ sid=_netease_song_id(entry)
+ cands=[(sid,'')] if sid else []
+ if not cands:
+  try:cands=_netease_candidates(entry.get('title'),entry.get('artist'))[:3]
+  except Exception:return False
+ for cid,_ in cands:
+  try:
+   d=_netease_lyric(cid)
+   if d.get('lrc') or d.get('yrc'):return True
+  except Exception:continue
+ return False
+
+
+def _entry_ok(entry):
+ return _entry_playable(entry) and _entry_has_lyric(entry)
+
+
 def search(query,platform='netease',provider=None,page=1):
     if platform not in ('netease','qq','kugou','kuwo','migu'):raise ValueError('不支持的音乐平台')
     query=str(query).strip()[:100]
@@ -249,6 +299,17 @@ def search(query,platform='netease',provider=None,page=1):
         covers=_netease_covers([i for i in ids if i])
         for e,i in zip(missing,ids):
             if i and covers.get(i):e['cover']=covers[i]
+    # ★ 只保留能播放且有歌词的版本，失效音频 / 纯音乐不进入结果。
+    if entries:
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            futures={ex.submit(_entry_ok,e):k for k,e in entries.items()}
+            good={}
+            for f in as_completed(futures):
+                k=futures[f]
+                try:
+                    if f.result():good[k]=entries[k]
+                except Exception:pass
+            entries=good
     for e in entries.values():
         items.append({k:e.get(k,'') for k in ('id','title','artist','platform','cover')})
     with LOCK:

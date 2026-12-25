@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parent.parent
 PORT = int(os.environ.get('PIANO_PORT', '5173'))
 LOG = ROOT / '.sites-runtime' / 'server.log'
 PYTHON_CANDIDATES = [
-    Path(r'C:\Users\mail\AppData\Local\Programs\Python\Python312\python.exe'),
+    Path(r'D:\Piano\main\Scripts\python.exe'),
     Path(sys.executable) if sys.executable else None,
     Path(shutil.which('python')) if shutil.which('python') else None,
     Path(shutil.which('python3')) if shutil.which('python3') else None,

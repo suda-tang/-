@@ -51,10 +51,14 @@ def repair(ident):
     finally:
         handle.close();Path(handle.name).unlink(missing_ok=True)
 
-def start(ident):
+def start(ident,force=False):
     if not re.fullmatch('[a-f0-9]{32}',ident):raise ValueError('无效课堂编号')
     course=json.loads((STORE/(ident+'.json')).read_text(encoding='utf-8'))
     if course.get('status') in ('queued','generating'):return course
+    # 2026-12-14：前端已改成"只自动补一次"，这里再兜一道底——已经补过的（rich-20-web /
+    # rich-20-incomplete）除非显式强制，否则不再重复跑联网检索。未达标时用户仍可手动重试，
+    # 手动路径调用 start(..., force=True)。
+    if not force and course.get('imagesDesignVersion'):return course
     with LOCK:
         if ident in ACTIVE:return course
         ACTIVE.add(ident)

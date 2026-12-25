@@ -33,6 +33,20 @@ export async function carryCardToLoader(card,list,loader,settle=()=>Promise.reso
  seal.classList.add('record-morph-emblem');seal.style.cssText+=`;position:absolute!important;inset:0!important;width:100%!important;height:100%!important;margin:0!important;opacity:0;transform:scale(.28);`;disc.append(seal);disc.style.left=(w-diameter)/2+'px';disc.style.top=Math.max(12,(h-diameter)/2)+'px';inside.append(disc,pocket);document.body.append(discLayer);
  const animations=[];const animate=(el,frames,options)=>{const a=el.animate(frames,{fill:'both',...options});animations.push(a);return a;};const finish=a=>a.finished.catch(()=>{});
  try{
+  const page=document.scrollingElement
+  const initial=page.scrollTop
+  const room=page.scrollHeight-page.clientHeight
+  const swing=Math.min(240,innerHeight*.25)
+  const aim=initial>=swing?initial-swing:Math.min(room,initial+swing)
+  const sweep=Math.abs(aim-initial)>54?new Promise(resolve=>{
+   const at=performance.now()
+   const move=t=>{
+    const u=Math.min(1,(t-at)/1300)
+    page.scrollTo({top:initial+(aim-initial)*Math.sin(Math.PI*u)**2,behavior:'instant'})
+    if(u<1&&layer.isConnected)requestAnimationFrame(move);else resolve()
+   }
+   requestAnimationFrame(move)
+  }):Promise.resolve()
   const bookScale=Math.min(1.05,innerWidth/(w*2.25),innerHeight/(h*1.65));
   const bx=innerWidth*.5+w*bookScale*.43-box.left-box.width/2+(source?.projectedX||0),by=innerHeight*.48-box.top-box.height/2+(source?.projectedY||0);
   const lifted=`perspective(1400px) translate3d(${bx}px,${by}px,0) rotateX(10deg) rotateY(-10deg) rotateZ(-3deg) scale(${bookScale})`;
@@ -41,11 +55,17 @@ export async function carryCardToLoader(card,list,loader,settle=()=>Promise.reso
   loader.dataset.arrivalPhase='book-open';
   const opening=animate(cover,[{transform:'rotateY(0deg)'},{transform:'rotateY(-148deg)'}],{duration:1100,easing:'cubic-bezier(.35,0,.2,1)'});
   await finish(opening);
+  animate(cover,[{opacity:1},{opacity:0}],{duration:210,easing:'ease-out'})
+  animate(pocket,[{opacity:1,translate:'0 0'},{opacity:0,translate:'0 22%'}],{delay:140,duration:460,easing:'ease-in-out'})
+  const paper=inside.cloneNode(false);paper.setAttribute('aria-hidden','true')
+  inside.before(paper);inside.style.setProperty('background','transparent','important');inside.style.setProperty('box-shadow','none','important');inside.style.setProperty('border-color','transparent','important')
+  animate(paper,[{opacity:1},{opacity:0}],{delay:140,duration:470,easing:'ease-in-out'})
+
   loader.dataset.arrivalPhase='disc-release';
   const flat=`perspective(1400px) translate3d(${bx}px,${by}px,0) scale(${bookScale})`;
   const flatten=animate(layer,[{transform:lifted},{transform:flat}],{duration:920,easing:'cubic-bezier(.3,.1,.2,1)'});
   await finish(animate(disc,[{transform:'translate3d(0,0,1px)'},{transform:`translate3d(${w*.15}px,${-h*.38}px,1px)`}],{duration:920,easing:'cubic-bezier(.3,.1,.2,1)'}));
-  await finish(flatten);
+  await Promise.all([finish(flatten),sweep]);
   // Keep the very same disc at its exact projected bounds when it leaves the sleeve.
   const released=disc.getBoundingClientRect();discLayer.append(disc);discLayer.showPopover?.();
   for(const animation of animations.filter(a=>a.effect?.target===disc))animation.cancel();
@@ -54,16 +74,17 @@ export async function carryCardToLoader(card,list,loader,settle=()=>Promise.reso
   const tx=target.left+target.width/2-released.left-released.width/2,ty=target.top+target.height/2-released.top-released.height/2,ratio=target.width/released.width;
   const travel=animate(disc,[{transform:'translate3d(0,0,0) scale(1)'},{transform:`translate3d(${tx*.48}px,${ty*.48-26}px,0) scale(${1+(ratio-1)*.48})`,offset:.48},{transform:`translate3d(${tx}px,${ty}px,0) scale(${ratio})`}],{duration:1000,easing:'cubic-bezier(.3,.05,.2,1)'});
   animate(seal,[{opacity:0,transform:'scale(.65) rotate(-12deg)'},{opacity:1,transform:'scale(1) rotate(0deg)'}],{duration:680,delay:260,easing:'cubic-bezier(.22,.8,.2,1)'});
-  animate(layer,[{opacity:1,transform:flat},{opacity:0,transform:`perspective(1400px) translate3d(${bx}px,${by+32}px,-70px) scale(${bookScale*.96})`}],{duration:850,delay:100,easing:'ease-in-out'});
+  layer.style.setProperty('visibility','hidden','important')
   await finish(travel);
   // Reparent the same emblem at the exact measured landing position.
   await Promise.resolve().then(settle);
+  const waiting=!ready();if(waiting)await followRecord(document.querySelector('#sheet-scroll')||document.querySelector('.score-card'))
   if(ready()){
    // The download and engraving finished during the sleeve animation. Reveal
    // that prepared score directly; never open and immediately close a loader.
    loader.hidePopover?.();loader.hidden=true;
    const sheet=document.querySelector('#sheet-scroll'),score=document.querySelector('.score-card');
-   if(sheet){const r=sheet.getBoundingClientRect();if(r.top<24||r.bottom>innerHeight-24)sheet.scrollIntoView({block:'center',behavior:'instant'});}
+   if(sheet&&!waiting)await followRecord(sheet)
    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
    if(score&&sheet){
     loader.dataset.arrivalPhase='direct-vinyl';
@@ -104,4 +125,35 @@ export async function carryCardToLoader(card,list,loader,settle=()=>Promise.reso
   style===null?card.removeAttribute('style'):card.setAttribute('style',style);
   animations.forEach(a=>a.cancel());if(sealSlot.isConnected)sealSlot.replaceWith(seal);seal.classList.remove('record-morph-emblem');sealStyle===null?seal.removeAttribute('style'):seal.setAttribute('style',sealStyle);discLayer.remove();layer.remove();loader.style.removeProperty('opacity');delete loader.dataset.arrivalPhase;
  }
+}
+
+async function followRecord(sheet){
+ if(!sheet||matchMedia('(prefers-reduced-motion: reduce)').matches)return
+ let parent=sheet.parentElement
+ while(parent&&parent!==document.body&&!(parent.scrollHeight>parent.clientHeight+64&&/(auto|scroll)/.test(getComputedStyle(parent).overflowY)))parent=parent.parentElement
+ const el=!parent||parent===document.body?document.scrollingElement:parent
+ const top=el===document.scrollingElement?0:el.getBoundingClientRect().top
+ const start=el.scrollTop,max=el.scrollHeight-el.clientHeight,r=sheet.getBoundingClientRect()
+ const end=Math.min(max,Math.max(0,start+r.top-top-Math.max(76,(el.clientHeight-Math.min(el.clientHeight,r.height))/2)))
+ const previous=el.style.scrollBehavior;el.style.scrollBehavior='auto'
+ let cancelled=false
+ const controller=new AbortController()
+ for(const name of ['wheel','pointerdown','touchstart'])window.addEventListener(name,()=>cancelled=true,{signal:controller.signal,passive:true})
+ const move=async(to,duration)=>{
+  const from=el.scrollTop,at=performance.now()
+  await new Promise(resolve=>{function frame(now){if(cancelled)return resolve();const u=Math.min(1,(now-at)/duration);el.scrollTop=from+(to-from)*(.5-.5*Math.cos(Math.PI*u));if(u<1)requestAnimationFrame(frame);else resolve()}requestAnimationFrame(frame)})
+ }
+ try{
+  if(Math.abs(start-end)<90){
+   const span=Math.min(240,innerHeight*.27)
+   const lead=end>=span?end-span:Math.min(max,end+span)
+   if(Math.abs(start-lead)>45)await move(lead,440)
+   else if(max<50){
+    const page=sheet.closest('.score-card')||sheet
+    await page.animate([{translate:'0 0'},{translate:'0 9vh',offset:.38},{translate:'0 0'}],{duration:780,easing:'ease-in-out'}).finished.catch(()=>{})
+    return
+   }
+  }
+  await move(end,Math.min(1150,550+Math.abs(el.scrollTop-end)*.44))
+ }finally{controller.abort();el.style.scrollBehavior=previous}
 }

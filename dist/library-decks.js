@@ -28,7 +28,11 @@ export function createCardDecks({list,pendingGroup,pendingItems,pendingToggle,op
     for(const card of items.children)card.inert=!expanded;
     if(!quiet){
      for(const sibling of siblings){const r=sibling.getBoundingClientRect(),o=before.get(sibling);if(r.width&&o)motion(sibling,[{translate:`${o.left-r.left}px ${o.top-r.top}px`},{translate:'0px 0px'}]);}
-     if(expanded&&anchor)await Promise.all(cards.map((card,i)=>{const r=card.getBoundingClientRect(),o=i<4?old.get(card):anchor;if(!r.width)return;return motion(card,[{translate:`${o.left-r.left}px ${o.top-r.top}px`,scale:Math.min(1,o.width/r.width),opacity:i<4?1:0},{translate:'0px 0px',scale:1,opacity:1}],Math.min(i*14,140));}));
+     if(expanded&&anchor)await Promise.all(cards.map((card,i)=>{const r=card.getBoundingClientRect(),o=i<4?old.get(card):anchor;if(!r.width)return;const dx=anchor.left-r.left,dy=anchor.top-r.top,bend=Math.min(68,Math.hypot(dx,dy)*.16)
+ return motion(card,[
+ {translate:dx+'px '+dy+'px',rotate:(i%2?'-9deg':'-5deg'),scale:.91,opacity:i<4?1:0,offset:0},
+ {translate:(dx*.6+bend)+'px '+(dy*.6-bend)+'px',rotate:'-6deg',scale:1.035,opacity:1,offset:.36},
+ {translate:'0px 0px',rotate:'0deg',scale:1,opacity:1}],Math.min(i,14)*46);}));
     }
     if(expanded)document.dispatchEvent(new CustomEvent('library-deck-expanded',{detail:group}));
    }finally{busy=false;}

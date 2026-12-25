@@ -209,9 +209,18 @@ function xmlWithMetadata(xml, metadata = {}, width = 900) {
   }
   // Clean textual fields only: pitches, rhythm, dynamics and musical symbols
   // are left intact. Do not remove legitimate Chinese lyrics or Italian marks.
+  // 2026-12-14 实测：在线音频转录（music21 生成）会把 <creator type="composer">Music21</creator>
+  // 直接印在谱面右上角，学生看到的是"作曲：Music21"。软件名不是作曲家，必须去掉。
+  const SOFTWARE_CREDIT = /^(music21|audiveris|musescore|finale|sibelius|oemer|transkun|musicxml|unknown|anonymous)$/i;
   for(const node of doc.querySelectorAll('credit-words,words,creator,work-title,movement-title,lyric text')){
-    const text=cleanText(node.textContent);if(text)node.textContent=text;else node.remove();
+    const text=cleanText(node.textContent);
+    if(!text||SOFTWARE_CREDIT.test(text.trim())){node.remove();continue}
+    node.textContent=text;
   }
+  // 音频转录自动推测的和弦标记（Emaj7 / Dm7 之类）是机器猜的，经常与原作和声不符，
+  // 课堂上会误导学生。只在"没有任何人工和弦标注来源"的转录谱上清除。
+  const transcribed = metadata?.sourceType === 'online-transcription' || metadata?.sourceType === 'midi';
+  if(transcribed) for(const h of doc.querySelectorAll('harmony')) h.remove();
   metadata={...metadata,title:cleanText(metadata.title),credits:cleanText(metadata.credits)};
   const root = doc.documentElement;
   for(const part of root.querySelectorAll(':scope > part'))if(part.querySelector('unpitched')){

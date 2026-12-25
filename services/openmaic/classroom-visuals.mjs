@@ -17,7 +17,21 @@ export function placeTeachingImage(content,asset,additionalImages=[]){
  for(const [index,image]of additionalImages.slice(0,3).entries()){const id='teaching-evidence-'+index;let secondary=elements.find(e=>e.id===id);if(!secondary){secondary={id};elements.push(secondary);}Object.assign(secondary,image,{type:'image',left:540,top:345,width:420,height:180,rotate:0});}
  delete content.designVersion;content.elements=elements;return content;
 }
-export function ensureIllustratedOutlines(outlines){const result=[...outlines],slides=result.filter(o=>o.type==='slide');if(!slides.length)return result;for(let i=slides.length;i<7;i++){const original=slides[i%slides.length];result.push({id:'image-observation-'+i,type:'slide',order:result.length,title:original.title+'：图像观察',description:'结合本环节涉及的真实人物、乐器与音乐图像进行观察，不把历史图像说成当前作品的创作现场。',keyPoints:original.keyPoints||[],imageSupplement:true});}return result;}
+export function ensureIllustratedOutlines(outlines){
+ // 2026-12-13 修正：原来无条件补到 7 张"图像观察"页，导致 10 环节的课被撑到 12 环节、
+ // 时长表被算成 3.1 分钟一页，还和原环节重复讨论题。现在只在图片确实不够用时补，
+ // 且补的页明确标注"只在有真实图片时保留"，最多补 2 张。
+ const result=[...outlines],slides=result.filter(o=>o.type==='slide');
+ if(!slides.length)return result;
+ const need=Math.max(0,5-slides.length);
+ for(let i=0;i<Math.min(need,2);i++){
+  const original=slides[i%slides.length];
+  result.push({id:'image-observation-'+i,type:'slide',order:result.length,title:original.title+'：图像观察',
+   description:'结合本环节涉及的真实人物、乐器与音乐图像进行观察，不把历史图像说成当前作品的创作现场。',
+   keyPoints:(original.keyPoints||[]).slice(0,2),imageSupplement:true});
+ }
+ return result;
+}
 export function fallbackVisualPlans(outlines,input){
  const hasNotes=(input.evidence?.notes||[]).some(n=>n.pitch&&!n.rest);
  return outlines.filter(o=>o.type==='slide').flatMap((o,i)=>{
